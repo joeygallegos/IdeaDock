@@ -37,7 +37,7 @@
       },
     };
   </script>
-  <script defer src="/static/app.js?v=20260915-12"></script>
+  <script defer src="/static/app.js?v=20260915-13"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
   <style>
     :root {
@@ -361,13 +361,20 @@
     .focus-overlay {
       position: fixed;
       inset: 0;
-      z-index: 60;
-      display: flex;
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
       align-items: center;
       justify-content: center;
       padding: 1rem;
       background: rgba(15, 23, 42, 0.38);
       backdrop-filter: blur(18px);
+    }
+
+    .focus-overlay[open] {
+      display: flex;
     }
 
     .focus-card {
@@ -531,9 +538,10 @@
 </head>
 
 <body class="font-sans text-ink">
-  <main x-data="ideaDockApp()" x-init="init()" x-cloak
+  <main x-data="ideaDockApp()" x-cloak
     @focus.window="searchBoards(); if (focusMode) loadItemBoards(selectedItem?.id)"
-    @keydown.escape.window="if (lightboxAsset) { lightboxAsset = null } else if (moodBoardFocus) { moodBoardFocus = false } else if (focusMode) { closeFocusMode() }"
+    @keydown.tab="wrapDialogTab($event)"
+    @beforeunload.window="if (hasUnsavedFocusEdits() || isFocusSaving) { $event.preventDefault(); $event.returnValue = true }"
     class="mx-auto max-w-[96rem] px-3 py-5 sm:px-4 lg:px-5 lg:py-6 2xl:px-8">
     <section class="page-shell">
       <div class="floating-orb floating-orb--left"></div>
@@ -543,10 +551,7 @@
         <header class="workspace-header">
           <div>
             <p class="quiet-label">IdeaDock</p>
-            <h1 class="workspace-title mt-1">Your active projects</h1>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <button type="button" @click="resetFilters()" class="btn-secondary">All projects</button>
+            <h1 class="workspace-title mt-1">Your work</h1>
           </div>
         </header>
 
@@ -560,7 +565,7 @@
           <div class="mt-2 flex flex-wrap items-center gap-3">
             <select id="project-filter" x-model="filters.epic_id" @change="selectProject(filters.epic_id)"
               class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 sm:max-w-md">
-              <option value="">All active projects</option>
+              <option value="">All projects</option>
               <template x-for="epic in epics" :key="epic.id">
                 <option :value="String(epic.id)" x-text="projectOptionLabel(epic)"></option>
               </template>
@@ -595,25 +600,66 @@
           <div class="work-panel p-5 sm:p-6">
             <div class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
-                <p class="quiet-label" x-text="filters.status_filter === 'done' ? 'Completed work' : (filters.epic_id ? 'Active project work' : 'All active work')"></p>
-                <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900"><span x-text="items.length"></span> notes and tasks</h2>
+                <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900">Notes and tasks</h2>
               </div>
-              <input x-model.debounce.250ms="filters.q" @input.debounce.250ms="loadItems()" type="search" placeholder="Search this list" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm sm:w-52" />
+              <input x-ref="itemSearch" x-model="filters.q" @input="queueItemSearch()" type="search"
+                aria-label="Search notes and tasks" placeholder="Search this list"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm sm:w-52" />
             </div>
-            <div>
+            <div class="flex flex-wrap gap-2 pt-4" role="group" aria-label="Quick views">
+              <template x-for="view in quickViews" :key="view.id">
+                <button type="button" @click="applyReviewPreset(view.id)" :aria-pressed="currentQuickView() === view.id"
+                  :class="currentQuickView() === view.id ? 'btn-primary' : 'btn-secondary'"
+                  x-text="view.label"></button>
+              </template>
+            </div>
+            <details class="mt-4">
+              <summary class="cursor-pointer text-sm font-semibold text-slate-700">More filters</summary>
+              <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                <label class="text-sm">Status
+                  <select x-model="filters.status_filter" @change="selectStatus($event.target.value)"
+                    class="field-shell mt-1 px-3 py-2">
+                    <option value="">All active statuses</option>
+                    <template x-for="statusName in statuses" :key="statusName"><option :value="statusName" x-text="labelize(statusName)"></option></template>
+                  </select>
+                </label>
+                <label class="text-sm">Priority
+                  <select x-model="filters.priority" @change="loadItems()" class="field-shell mt-1 px-3 py-2">
+                    <option value="">All priorities</option>
+                    <template x-for="priorityName in priorities" :key="priorityName"><option :value="priorityName" x-text="labelize(priorityName)"></option></template>
+                  </select>
+                </label>
+              </div>
+            </details>
+            <div x-show="activeFilterLabels().length" class="mt-3 flex flex-wrap items-center gap-2 text-xs"
+              role="group" aria-label="Active filters">
+              <template x-for="label in activeFilterLabels()" :key="label">
+                <span class="token-pill token-pill--meta" x-text="label"></span>
+              </template>
+              <button type="button" class="btn-secondary" @click="resetFilters(); $refs.itemSearch.focus()">Clear filters</button>
+            </div>
+            <p role="status" class="mt-4 text-sm text-slate-600"
+              x-text="itemsLoading ? 'Loading items…' : (itemsError ? '' : `${items.length} ${items.length === 1 ? 'item' : 'items'}`)"></p>
+            <div x-show="itemsError" class="mt-2 text-sm text-rose-700">
+              <p role="alert" x-text="itemsError"></p>
+              <button type="button" class="btn-secondary mt-2" @click="loadItems()">Retry loading items</button>
+            </div>
+            <div x-show="!itemsLoading && !itemsError">
               <template x-if="!items.length">
-                <div class="py-12 text-center text-sm text-slate-500">Nothing here yet. Capture a note below or choose another project.</div>
+                <p class="py-12 text-center text-sm text-slate-500"
+                  x-text="activeFilterLabels().length ? 'No items match these filters.' : 'No active items. Add one in Quick capture.'"></p>
               </template>
               <template x-for="item in items" :key="item.id">
                 <div class="work-row flex items-start gap-3"
                   :class="selectedItem && selectedItem.id === item.id ? 'work-row work-row--selected' : 'work-row'">
-                  <button type="button" @click="openFocusModeForItem(item.id)" class="min-w-0 flex-1 text-left">
+                  <button type="button" @click="openFocusModeForItem(item.id, $event.currentTarget)" class="min-w-0 flex-1 text-left">
                   <div class="flex items-start justify-between gap-4">
                     <div class="min-w-0">
                       <p class="work-row__title" x-text="item.title"></p>
                       <div class="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
                         <span x-text="labelize(item.status)"></span>
                         <span x-show="item.priority">· <span x-text="item.priority === 'high' ? 'High priority' : item.priority"></span></span>
+                        <span x-show="item.due_date" x-text="item.due_date ? `· Due ${formatDate(item.due_date)}` : ''"></span>
                         <template x-for="epic in itemEpics(item)" :key="`${item.id}-${epic.id}`"><span>· <span x-text="epic.name"></span></span></template>
                       </div>
                     </div>
@@ -629,23 +675,27 @@
           </div>
 
           <aside class="work-panel p-5 sm:p-6">
-            <p class="quiet-label">Quick note</p>
-            <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900">Capture it, then move on.</h2>
+            <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900">Quick capture</h2>
             <form @submit.prevent="submitCapture" class="mt-4">
               <label class="sr-only" for="quick-capture">New note or task</label>
-              <textarea id="quick-capture" x-model="captureText" @input.debounce.200ms="queuePreview" rows="5" placeholder="Write a note or task. Add #project and !high when useful." class="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm leading-6 text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"></textarea>
+              <textarea id="quick-capture" x-ref="focusReturn" x-model="captureText" @input="queuePreview()" rows="5" placeholder="Write a note or task. Add #project and !high when useful." class="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm leading-6 text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"></textarea>
+              <div aria-live="polite" class="text-sm text-amber-800">
+                <template x-for="warning in (preview?.warnings || [])" :key="warning">
+                  <p class="mt-2" x-text="warning"></p>
+                </template>
+              </div>
               <div class="mt-3 flex items-center justify-between gap-3">
                 <details class="text-xs text-slate-500"><summary class="cursor-pointer">Formatting help</summary><p class="mt-2 max-w-xs">Use <code>#project</code>, <code>!high</code>, and <code>-task</code> only when they help you find it later.</p></details>
-                <button type="submit" class="btn-primary" :disabled="isSaving"><span x-text="isSaving ? 'Saving' : 'Add note'"></span></button>
+                <button type="submit" class="btn-primary" :disabled="isSaving"><span x-text="isSaving ? 'Saving' : 'Add item'"></span></button>
               </div>
             </form>
-            <details class="mt-7 border-t border-slate-100 pt-4">
-              <summary class="cursor-pointer text-sm font-semibold text-slate-700">More filters</summary>
-              <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                <select x-model="filters.status_filter" @change="loadItems()" class="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="">All active statuses</option><template x-for="statusName in statuses" :key="statusName"><option :value="statusName" x-text="labelize(statusName)"></option></template></select>
-                <select x-model="filters.priority" @change="loadItems()" class="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="">All priorities</option><template x-for="priorityName in priorities" :key="priorityName"><option :value="priorityName" x-text="priorityName"></option></template></select>
-              </div>
-            </details>
+            <p x-show="captureError" role="alert" class="mt-3 text-sm text-rose-700" x-text="captureError"></p>
+            <div :class="captureResult ? 'mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3' : ''">
+              <p role="status" class="break-words text-sm text-emerald-900"
+                x-text="captureResult ? `Saved “${captureResult.title}”.` : ''"></p>
+              <button x-show="captureResult" type="button" class="btn-secondary mt-2"
+                @click="openFocusModeForItem(captureResult.id, $event.currentTarget)">Open item</button>
+            </div>
           </aside>
         </section>
       </div>
@@ -729,7 +779,7 @@
 
             <label class="mt-5 block">
               <span class="micro-label">Capture line</span>
-              <input x-model="captureText" @input.debounce.200ms="queuePreview" type="text"
+              <input x-model="captureText" @input="queuePreview()" type="text"
                 placeholder="Create engraved swing set plaque #house #family -task @harper !med"
                 class="field-shell mt-3 px-4 py-4 text-sm text-ink" />
             </label>
@@ -778,10 +828,10 @@
             </div>
 
             <div class="mt-5 grid gap-3">
-              <input x-model.debounce.250ms="filters.q" @input.debounce.250ms="loadItems()" type="search"
+              <input x-model="filters.q" @input="queueItemSearch()" type="search"
                 placeholder="Search title or details" class="field-shell px-4 py-3 text-sm text-ink" />
               <div class="grid gap-3 sm:grid-cols-2">
-                <select x-model="filters.status_filter" @change="loadItems()"
+                <select x-model="filters.status_filter" @change="selectStatus($event.target.value)"
                   class="field-shell px-4 py-3 text-sm text-ink">
                   <option value="">All statuses</option>
                   <template x-for="statusName in statuses" :key="statusName">
@@ -887,7 +937,7 @@
                         <p>#<span x-text="item.id"></span></p>
                         <button type="button"
                           class="inline-grid h-5 w-5 place-items-center rounded-sm text-slate-500 opacity-70 transition hover:scale-105 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-                          @click.stop.prevent="openFocusModeForItem(item.id)" title="Open focus mode"
+                          @click.stop.prevent="openFocusModeForItem(item.id, $event.currentTarget)" title="Open focus mode"
                           aria-label="Open focus mode">
                           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             stroke-width="1.9" stroke-linecap="square" stroke-linejoin="miter" class="h-4 w-4"
@@ -1055,7 +1105,7 @@
                     <template x-for="asset in selectedItem.mood_board_assets" :key="asset.id">
                       <article
                         class="mood-tile mb-4 overflow-hidden rounded-[1.4rem] border border-[rgba(99,91,255,0.1)] bg-white/78">
-                        <button type="button" @click="lightboxAsset = asset" class="block w-full">
+                        <button type="button" @click="openImageDialog('imageLightbox', asset)" class="block w-full">
                           <img :src="asset.file_url" :alt="asset.caption || asset.original_filename"
                             class="h-auto w-full object-cover" loading="lazy" />
                         </button>
@@ -1087,32 +1137,35 @@
       </div>
     </section>
 
-    <div x-show="focusMode && focusDraft" x-cloak class="focus-overlay" @click.self="closeFocusMode()">
+    <dialog x-ref="focusEditor" class="focus-overlay" aria-labelledby="focus-editor-heading"
+      @cancel.prevent="closeFocusMode()" @click.self="closeFocusMode()">
+      <template x-if="focusDraft">
       <div class="focus-card p-5 sm:p-6 lg:p-8">
         <div class="flex flex-wrap items-start justify-between gap-4 border-b border-[rgba(99,91,255,0.1)] pb-5">
           <div>
-            <p class="micro-label">Focused Editor</p>
+            <h2 id="focus-editor-heading" class="micro-label">Focused Editor</h2>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn-secondary" @click="closeFocusMode()" aria-label="Close editor">Close editor</button>
+            <button type="button" class="btn-secondary" @click="closeFocusMode()" :disabled="isFocusSaving">Close editor</button>
             <button x-show="focusDraft.status !== 'done'" type="button" class="btn-secondary" @click="completeFocusItem()"
               :disabled="isFocusSaving">Mark done</button>
-            <button type="button" class="btn-primary" @click="saveFocusItem()">
+            <button type="button" class="btn-primary" @click="saveFocusItem()" :disabled="isFocusSaving">
               <span x-text="isFocusSaving ? 'Saving' : 'Save changes'"></span>
             </button>
           </div>
         </div>
 
         <div class="mt-6 grid gap-5 xl:grid-cols-[1fr_0.95fr]">
-          <section class="space-y-4">
-            <div x-show="focusSaveError"
+          <fieldset class="min-w-0 space-y-4" :disabled="isFocusSaving">
+            <p role="status" x-text="focusSaveNotice" class="text-sm text-muted"></p>
+            <div x-show="focusSaveError" role="alert"
               class="rounded-[1.2rem] border border-rose-200/70 bg-rose-50/80 px-4 py-3 text-sm text-rose-700">
               <p x-text="focusSaveError"></p>
             </div>
 
             <label class="block">
               <span class="micro-label">Title</span>
-              <input x-model="focusDraft.title" type="text" class="field-shell mt-3 px-4 py-4 text-sm text-ink" />
+              <input x-model="focusDraft.title" type="text" autofocus class="field-shell mt-3 px-4 py-4 text-sm text-ink" />
             </label>
 
             <div class="mt-3 flex flex-wrap gap-2">
@@ -1204,7 +1257,7 @@
                 class="h-4 w-4 rounded border-[rgba(99,91,255,0.25)] text-accent focus:ring-accent/30" />
               Keep this item pinned
             </label>
-          </section>
+          </fieldset>
 
           <section class="space-y-4">
             <div class="drop-zone" :class="isDragTarget(focusDraft.id) ? 'drop-zone drop-zone--active' : 'drop-zone'"
@@ -1245,7 +1298,7 @@
                 </div>
                 <button type="button" x-show="(selectedItem ? selectedItem.mood_board_assets : []).length"
                   class="inline-grid h-5 w-5 shrink-0 place-items-center rounded-sm text-slate-500 opacity-70 transition hover:scale-105 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-                  @click="moodBoardFocus = true" title="Open image attachments" aria-label="Open image attachments">
+                  @click="openImageDialog('imageAttachments')" title="Open image attachments" aria-label="Open image attachments">
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     stroke-width="1.9" stroke-linecap="square" stroke-linejoin="miter" class="h-4 w-4"
                     aria-hidden="true">
@@ -1263,7 +1316,7 @@
                 <template x-for="asset in selectedItem ? selectedItem.mood_board_assets : []" :key="asset.id">
                   <article
                     class="mood-tile mb-4 overflow-hidden rounded-[1.4rem] border border-[rgba(99,91,255,0.1)] bg-white/78">
-                    <button type="button" @click="lightboxAsset = asset" class="block w-full">
+                    <button type="button" @click="openImageDialog('imageLightbox', asset)" class="block w-full">
                       <img :src="asset.file_url" :alt="asset.caption || asset.original_filename"
                         class="h-auto w-full object-cover" loading="lazy" />
                     </button>
@@ -1280,18 +1333,32 @@
           </section>
         </div>
       </div>
-    </div>
+      </template>
+    </dialog>
 
-    <div x-show="moodBoardFocus" x-cloak class="focus-overlay" style="z-index: 68;"
-      @click.self="moodBoardFocus = false">
+    <dialog x-ref="unsavedEdits" class="focus-overlay" aria-labelledby="unsaved-edits-heading"
+      aria-describedby="unsaved-edits-description">
+      <div class="focus-card max-w-md p-5">
+        <h2 id="unsaved-edits-heading" class="text-lg font-bold">Unsaved changes</h2>
+        <p id="unsaved-edits-description" class="mt-2 text-sm">Save your changes before closing the editor?</p>
+        <div class="mt-4 flex flex-wrap gap-2">
+          <button type="button" class="btn-secondary" autofocus @click="$refs.unsavedEdits.close()">Keep editing</button>
+          <button type="button" class="btn-secondary" @click="finishClosingFocusMode()">Discard changes</button>
+          <button type="button" class="btn-primary" @click="saveAndCloseFocusMode()">Save and close</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog x-ref="imageAttachments" class="focus-overlay" aria-labelledby="image-attachments-heading"
+      @cancel.prevent="closeImageDialog('imageAttachments')" @click.self="closeImageDialog('imageAttachments')">
       <div class="board-focus-card">
         <div class="flex items-start justify-between gap-4 border-b border-[rgba(99,91,255,0.1)] px-6 py-5 sm:px-7">
           <div>
-            <p class="micro-label">Image attachments</p>
+            <p id="image-attachments-heading" class="micro-label">Image attachments</p>
             <h2 class="mt-2 font-display text-4xl tracking-[-0.03em]" x-text="selectedItem ? selectedItem.title : ''">
               Just the images, nothing else.</h2>
           </div>
-          <button type="button" class="btn-secondary shrink-0" @click="moodBoardFocus = false">Back to item</button>
+          <button type="button" class="btn-secondary shrink-0" autofocus @click="closeImageDialog('imageAttachments')">Back to item</button>
         </div>
 
         <div class="board-focus-scroll">
@@ -1303,7 +1370,7 @@
               :key="`focus-board-${asset.id}`">
               <article
                 class="mood-tile mb-5 overflow-hidden rounded-[1.4rem] border border-[rgba(99,91,255,0.1)] bg-white/82">
-                <button type="button" @click="lightboxAsset = asset" class="block w-full">
+                <button type="button" @click="openImageDialog('imageLightbox', asset)" class="block w-full">
                   <img :src="asset.file_url" :alt="asset.caption || asset.original_filename"
                     class="h-auto w-full object-cover" loading="lazy" />
                 </button>
@@ -1313,9 +1380,10 @@
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
 
-    <div x-show="lightboxAsset" x-cloak class="focus-overlay" style="z-index: 70;" @click.self="lightboxAsset = null">
+    <dialog x-ref="imageLightbox" class="focus-overlay" aria-label="Image preview"
+      @cancel.prevent="closeImageDialog('imageLightbox')" @click.self="closeImageDialog('imageLightbox')">
       <div class="focus-card max-w-5xl overflow-hidden p-0">
         <img x-show="lightboxAsset" :src="lightboxAsset ? lightboxAsset.file_url : ''"
           :alt="lightboxAsset ? (lightboxAsset.caption || lightboxAsset.original_filename) : ''"
@@ -1323,10 +1391,10 @@
         <div class="flex items-center justify-between gap-4 p-4">
           <p class="text-sm leading-7 text-ink/80"
             x-text="lightboxAsset ? (lightboxAsset.caption || lightboxAsset.original_filename) : ''"></p>
-          <button type="button" @click="lightboxAsset = null" class="btn-primary">Close</button>
+          <button type="button" autofocus @click="closeImageDialog('imageLightbox')" class="btn-primary">Close</button>
         </div>
       </div>
-    </div>
+    </dialog>
   </main>
 </body>
 

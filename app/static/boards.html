@@ -27,6 +27,7 @@
       <button id="recovery" hidden>Review options</button>
     </header>
     <p id="message" role="status" hidden></p>
+    <p id="draft-warning" role="status" hidden></p>
     <main id="list">
       <div class="list-heading">
         <p>Create a named board for this item, then upload images inside it.</p>
@@ -149,8 +150,14 @@
         <button id="editor-save" type="button" class="primary">Done</button>
       </form>
     </dialog>
+    <dialog id="draft-dialog" aria-labelledby="draft-heading" aria-describedby="draft-description">
+      <h2 id="draft-heading">Unsaved board changes</h2>
+      <p id="draft-description">This tab recovered a local draft. Restore it to continue, or discard it to use the saved board.</p>
+      <button id="restore-draft" type="button" class="primary" autofocus>Restore draft</button>
+      <button id="discard-draft" type="button">Discard draft</button>
+    </dialog>
     <dialog id="conflict">
-      <h2>This board changed in another tab</h2>
+      <h2>The saved board changed</h2>
       <p>Your local edits are still here. Choose how to recover them.</p>
       <p id="recovery-error" role="alert"></p>
       <button id="keep-copy" class="primary edit" autofocus>Keep my changes as a copy</button>

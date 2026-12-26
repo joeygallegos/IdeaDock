@@ -40,6 +40,9 @@ RULES:
 EXAMPLE:
 Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
     preview: null,
+    previewRequest: 0,
+    captureResult: null,
+    captureError: "",
     review: {
       inbox_count: 0,
       waiting_count: 0,
@@ -49,6 +52,10 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       mood_board_item_count: 0,
     },
     items: [],
+    itemsRequest: 0,
+    itemSearchTimer: null,
+    itemsLoading: false,
+    itemsError: "",
     projectItems: [],
     itemBoards: [],
     itemBoardsLoading: false,
@@ -63,8 +70,10 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
     entities: [],
     selectedItem: null,
     focusMode: false,
-    moodBoardFocus: false,
     focusDraft: null,
+    focusBaseline: "",
+    focusOpener: null,
+    focusSaveNotice: "",
     focusSaveError: "",
     lightboxAsset: null,
     isSaving: false,
@@ -80,6 +89,12 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
     statuses: ["inbox", "next", "doing", "waiting", "done"],
     itemTypes: ["task", "idea", "note", "someday"],
     priorities: ["low", "med", "high"],
+    quickViews: [
+      { id: "active", label: "Active" },
+      { id: "inbox", label: "Inbox" },
+      { id: "overdue", label: "Overdue" },
+      { id: "done", label: "Done" },
+    ],
     filters: {
       q: "",
       status_filter: "",
@@ -201,10 +216,36 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
     selectProject(epicId) {
       this.filters.epic_id = epicId ? String(epicId) : "";
-      this.filters.status_filter = "";
-      this.filters.priority = "";
-      this.filters.due_state = "";
-      this.loadItems();
+      return this.loadItems();
+    },
+
+    currentQuickView() {
+      const { status_filter, due_state } = this.filters;
+      if (due_state) return due_state === "overdue" && !status_filter ? "overdue" : "";
+      return status_filter || "active";
+    },
+
+    activeFilterLabels() {
+      const { q, epic_id, status_filter, priority, item_type, entity_id, has_mood_board, due_state } = this.filters;
+      const project = this.epics.find((epic) => String(epic.id) === epic_id);
+      const entity = this.entities.find((entry) => String(entry.id) === entity_id);
+      return [
+        epic_id && `Project: ${project?.name || epic_id}`,
+        q && `Search: ${q}`,
+        status_filter && `Status: ${this.labelize(status_filter)}`,
+        priority && `Priority: ${this.labelize(priority)}`,
+        due_state && `Due date: ${this.labelize(due_state)}`,
+        item_type && `Type: ${this.labelize(item_type)}`,
+        entity_id && `Entity: ${entity?.name || entity_id}`,
+        has_mood_board && (has_mood_board === "true" ? "Has images" : "No images"),
+      ].filter(Boolean);
+    },
+
+    selectStatus(status) {
+      // Done and overdue are mutually exclusive in the items API.
+      if (status === "done" && this.filters.due_state === "overdue") this.filters.due_state = "";
+      this.filters.status_filter = status;
+      return this.loadItems();
     },
 
     async loadItemBoards(itemId) {
@@ -277,7 +318,24 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       ).length;
     },
 
+    queueItemSearch() {
+      // Invalidate an active request as soon as the text changes, before the debounce starts another.
+      this.itemsRequest++;
+      this.itemsLoading = true;
+      this.itemsError = "";
+      window.clearTimeout(this.itemSearchTimer);
+      this.itemSearchTimer = window.setTimeout(() => this.loadItems(), 250);
+    },
+
     async loadItems(preferredItemId = null, preserveSelectionWhenMissing = false) {
+      // An explicit filter change already includes the latest search text.
+      if (this.itemSearchTimer !== null) {
+        window.clearTimeout(this.itemSearchTimer);
+        this.itemSearchTimer = null;
+      }
+      const request = ++this.itemsRequest;
+      this.itemsLoading = true;
+      this.itemsError = "";
       try {
         const params = new URLSearchParams();
         Object.entries(this.filters).forEach(([key, value]) => {
@@ -292,13 +350,19 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
         }
 
         const url = params.toString() ? `/api/items?${params}` : "/api/items";
-        this.items = await this.fetchJson(url);
+        const items = await this.fetchJson(url);
+        // Search and view changes can complete in a different order than they started.
+        if (request !== this.itemsRequest) return;
+        this.items = items;
+
+        // Refresh the report without changing the item bound to the editor.
+        if (this.focusMode) return true;
 
         const currentId = preferredItemId || this.selectedItem?.id;
         if (currentId) {
           const match = this.items.find((item) => item.id === currentId);
           if (match) {
-            await this.loadItem(match.id);
+            await this.loadItem(match.id, true, request);
             return;
           }
           if (preserveSelectionWhenMissing) {
@@ -308,70 +372,79 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
         if (!this.items.length) {
           this.selectedItem = null;
-          this.focusMode = false;
-          this.focusDraft = null;
           return;
         }
 
-        await this.loadItem(this.items[0].id);
+        await this.loadItem(this.items[0].id, true, request);
       } catch (error) {
-        this.showFlash(error.message, "error");
+        if (request === this.itemsRequest) this.itemsError = error.message;
+      } finally {
+        if (request === this.itemsRequest) this.itemsLoading = false;
       }
     },
 
-    async loadItem(itemId) {
+    async loadItem(itemId, preserveEditorSelection = false, listRequest = null) {
       try {
-        this.selectedItem = await this.fetchJson(`/api/items/${itemId}`);
-        return this.selectedItem;
+        const item = await this.fetchJson(`/api/items/${itemId}`);
+        // A list request may have started before the editor opened.
+        if (!preserveEditorSelection || (!this.focusMode && (listRequest === null || listRequest === this.itemsRequest))) {
+          this.selectedItem = item;
+        }
+        return item;
       } catch (error) {
-        this.showFlash(error.message, "error");
+        if (listRequest === null || listRequest === this.itemsRequest) this.showFlash(error.message, "error");
         return null;
       }
     },
 
     queuePreview() {
       window.clearTimeout(this.previewTimer);
-      if (!this.captureText.trim()) {
-        this.preview = null;
-        return;
-      }
+      const request = ++this.previewRequest;
+      const text = this.captureText;
+      this.preview = null;
+      if (!text.trim()) return;
 
       this.previewTimer = window.setTimeout(() => {
-        this.loadPreview();
+        this.loadPreview(text, request);
       }, 160);
     },
 
-    async loadPreview() {
+    async loadPreview(text, request) {
       try {
-        this.preview = await this.fetchJson("/api/parser/preview", {
+        const preview = await this.fetchJson("/api/parser/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ raw_input: this.captureText }),
+          body: JSON.stringify({ raw_input: text }),
         });
+        if (request === this.previewRequest && text === this.captureText) this.preview = preview;
       } catch (error) {
-        this.showFlash(error.message, "error");
+        if (request === this.previewRequest && text === this.captureText) this.showFlash(error.message, "error");
       }
     },
 
     async submitCapture() {
-      if (!this.captureText.trim()) {
+      const text = this.captureText;
+      if (this.isSaving || !text.trim()) {
         return;
       }
 
       this.isSaving = true;
+      this.captureError = "";
       try {
         const item = await this.fetchJson("/api/items", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ raw_input: this.captureText }),
+          body: JSON.stringify({ raw_input: text }),
         });
-        this.captureText = "";
-        this.preview = null;
-        await Promise.all([this.loadLookups(), this.loadSummary(), this.loadProjectOverview()]);
-        await this.loadItems(item.id);
-        this.showFlash(`Saved item #${item.id}.`, "success");
+        this.captureResult = { id: item.id, title: item.title };
+        // Preserve text typed for the next item while the save was in flight.
+        if (this.captureText === text) {
+          this.captureText = "";
+          this.queuePreview();
+        }
+        await Promise.all([this.loadLookups(), this.loadSummary(), this.loadProjectOverview(), this.loadItems(item.id)]);
       } catch (error) {
-        this.showFlash(error.message, "error");
+        this.captureError = error.message;
       } finally {
         this.isSaving = false;
       }
@@ -432,9 +505,6 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
           this.loadProjectOverview(),
           this.loadItems(this.selectedItem.id, payload.status === "done"),
         ]);
-        if (this.focusMode && this.selectedItem) {
-          this.focusDraft = this.createFocusDraft(this.selectedItem);
-        }
         return true;
       } catch (error) {
         this.showFlash(error.message, "error");
@@ -442,30 +512,81 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       }
     },
 
-    openFocusMode() {
-      this.loadItemBoards(this.selectedItem?.id);
-      if (!this.selectedItem) {
-        return;
-      }
-      this.moodBoardFocus = false;
-      this.focusDraft = this.createFocusDraft(this.selectedItem);
+    async openFocusModeForItem(itemId, opener = null) {
+      if (this.focusMode) return;
+      const item = await this.loadItem(itemId, true);
+      if (!item || this.focusMode) return;
+      this.selectedItem = item;
+      this.focusOpener = opener;
+      this.focusDraft = this.createFocusDraft(item);
+      this.focusBaseline = JSON.stringify(this.focusDraft);
       this.focusSaveError = "";
+      this.focusSaveNotice = "";
       this.focusMode = true;
+      this.loadItemBoards(item.id);
+      await this.$nextTick();
+      this.$refs.focusEditor.showModal();
     },
 
-    async openFocusModeForItem(itemId) {
-      const item = await this.loadItem(itemId);
-      if (!item) {
-        return;
-      }
-      this.openFocusMode();
+    hasUnsavedFocusEdits() {
+      return this.focusDraft !== null && JSON.stringify(this.focusDraft) !== this.focusBaseline;
     },
 
     closeFocusMode() {
+      if (this.isFocusSaving) return;
+      if (this.hasUnsavedFocusEdits()) {
+        this.$refs.unsavedEdits.showModal();
+        return;
+      }
+      this.finishClosingFocusMode();
+    },
+
+    finishClosingFocusMode() {
+      this.$refs.unsavedEdits.close();
+      this.$refs.focusEditor.close();
       this.focusMode = false;
-      this.moodBoardFocus = false;
       this.focusDraft = null;
+      this.focusBaseline = "";
       this.focusSaveError = "";
+      this.focusSaveNotice = "";
+      // If the item left the list, return to quick capture in the dashboard.
+      const opener = this.focusOpener;
+      this.focusOpener = null;
+      const target = opener?.isConnected && opener.getClientRects().length ? opener : this.$refs.focusReturn;
+      target.focus();
+    },
+
+    async saveAndCloseFocusMode() {
+      this.$refs.unsavedEdits.close();
+      if (await this.saveFocusItem()) this.finishClosingFocusMode();
+    },
+
+    async openImageDialog(ref, asset = null) {
+      if (asset) this.lightboxAsset = asset;
+      await this.$nextTick();
+      this.$refs[ref].showModal();
+    },
+
+    closeImageDialog(ref) {
+      this.$refs[ref].close();
+      if (ref === "imageLightbox") this.lightboxAsset = null;
+    },
+
+    wrapDialogTab(event) {
+      const dialog = event.target.closest("dialog[open]");
+      if (!dialog) return;
+      // Native dialogs make the dashboard inert, but Tab can still reach browser chrome.
+      const controls = [...dialog.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")]
+        .filter((control) => control.tabIndex >= 0 && !control.matches(":disabled") && control.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey && event.target === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && event.target === last) {
+        event.preventDefault();
+        first.focus();
+      }
     },
 
     createFocusDraft(item) {
@@ -483,8 +604,8 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       };
     },
 
-    async saveFocusItem() {
-      if (!this.focusDraft) {
+    async saveFocusItem(status = this.focusDraft?.status) {
+      if (!this.focusDraft || this.isFocusSaving) {
         return;
       }
 
@@ -496,6 +617,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
       this.isFocusSaving = true;
       this.focusSaveError = "";
+      this.focusSaveNotice = "";
       try {
         const updated = await this.fetchJson(`/api/items/${this.focusDraft.id}`, {
           method: "PATCH",
@@ -504,7 +626,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
             title,
             details: this.trimMultiline(this.focusDraft.details),
             item_type: this.focusDraft.item_type,
-            status: this.focusDraft.status,
+            status,
             priority: this.focusDraft.priority || null,
             due_date: this.focusDraft.due_date || null,
             epic_names: this.parseEpicInput(this.focusDraft.epic_input),
@@ -515,15 +637,24 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
         this.selectedItem = updated;
         this.focusDraft = this.createFocusDraft(updated);
-        await Promise.all([this.loadSummary(), this.loadProjectOverview(), this.loadItems(updated.id), this.loadLookups()]);
-        if (this.selectedItem) {
-          this.focusDraft = this.createFocusDraft(this.selectedItem);
-        }
-        this.showFlash(`Updated item #${updated.id}.`, "success");
+        this.focusBaseline = JSON.stringify(this.focusDraft);
+        const [listRefreshed] = await Promise.all([
+          this.loadItems(), this.loadSummary(), this.loadProjectOverview(), this.loadLookups(),
+        ]);
+        this.focusSaveNotice = listRefreshed && !this.items.some((item) => item.id === updated.id)
+          ? "Changes saved. This item is outside the current list filters."
+          : "Changes saved.";
+        return true;
       } catch (error) {
         this.focusSaveError = error.message;
+        return false;
       } finally {
         this.isFocusSaving = false;
+        await this.$nextTick();
+        // A save can disable or hide the action that previously held focus.
+        if (!this.$refs.focusEditor.contains(document.activeElement)) {
+          this.$refs.focusEditor.querySelector("[autofocus]").focus();
+        }
       }
     },
 
@@ -531,25 +662,13 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       if (!this.focusDraft || this.focusDraft.status === "done") {
         return;
       }
-      this.focusDraft.status = "done";
-      await this.saveFocusItem();
+      await this.saveFocusItem("done");
     },
 
     applyReviewPreset(preset) {
-      if (preset === "inbox") {
-        this.filters.status_filter = "inbox";
-        this.filters.has_mood_board = "";
-        this.filters.due_state = "";
-      }
-      if (preset === "waiting") {
-        this.filters.status_filter = "waiting";
-        this.filters.due_state = "";
-      }
-      if (preset === "overdue") {
-        this.filters.status_filter = "";
-        this.filters.due_state = "overdue";
-      }
-      this.loadItems();
+      this.filters.status_filter = ["inbox", "waiting", "done"].includes(preset) ? preset : "";
+      this.filters.due_state = preset === "overdue" ? "overdue" : "";
+      return this.loadItems();
     },
 
     resetFilters() {
@@ -563,7 +682,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
         has_mood_board: "",
         due_state: "",
       };
-      this.loadItems();
+      return this.loadItems();
     },
 
     async uploadAsset(event) {
@@ -697,8 +816,13 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
     async refreshItemAfterAssetChange(itemId) {
       await Promise.all([this.loadSummary(), this.loadItems(itemId)]);
-      if (this.focusMode && this.selectedItem?.id === itemId) {
-        this.focusDraft = this.createFocusDraft(this.selectedItem);
+      if (this.focusDraft?.id === itemId) {
+        // Attachment refreshes must leave unsaved metadata edits intact.
+        const item = await this.loadItem(itemId, true);
+        if (item && this.selectedItem?.id === itemId) {
+          this.selectedItem.mood_board_assets = item.mood_board_assets;
+          this.selectedItem.has_mood_board = item.has_mood_board;
+        }
       }
     },
 
@@ -926,7 +1050,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       try {
         await this.fetchJson(`/api/assets/${assetId}`, { method: "DELETE" });
         if (this.lightboxAsset && this.lightboxAsset.id === assetId) {
-          this.lightboxAsset = null;
+          this.closeImageDialog("imageLightbox");
         }
         await this.refreshItemAfterAssetChange(this.selectedItem.id);
         this.showFlash("Image removed.", "success");

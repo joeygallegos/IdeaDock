@@ -156,12 +156,13 @@ Plan backyard party #house #family -idea
 ## UI Notes
 
 - The home screen keeps project filtering compact: use the single Project selector to narrow the working list; each option includes its open-item count and any high-priority work.
-- The default report shows active work only, so a project drops out of the active selector when all of its items are marked Done. Select the `Done` status under More filters to review completed work.
+- Use **Active**, **Inbox**, **Overdue**, and **Done** to switch views while keeping the selected project, search, and priority. **Overdue** shows unfinished items with a due date before today. Applied filters are listed next to **Clear filters**, which returns to active work across all projects.
 - Selecting a note or task opens the focused editor directly, keeping project notes and metadata out of the dashboard until they are needed.
 - Close work explicitly with **Mark done** beside an open list item or in the focused editor. The editor's Status field also explains that `Done` closes an item.
 - Marking an item Done removes it from the active report but keeps that item open as the current context; the app does not automatically jump to another project or item.
-- The capture box is intentionally plain. Add `#project`, `!high`, or `-task` only when that context will help with later review; search and secondary filters are available without dominating the default view.
+- Quick capture shows parser warnings below the input. **Add item** confirms the saved title and provides an **Open item** button that works even when the item falls outside the current list filters.
 - `Focus mode` opens a distraction-reduced editor for the currently selected item so you can change title, details, type, status, priority, due date, epics, tags, and pin state in one place.
+- Closing the Focused Editor with unsaved changes offers **Keep editing**, **Discard changes**, or **Save and close**. Saving and **Mark done** keep the same item open even when it leaves the filtered list. When the editor closes, keyboard focus returns to its opening control or to quick capture if that control is gone.
 - Item image attachments support file picker, drag-and-drop, and image paste when an item is selected or open in focus mode.
 - The upload UI shows per-file status so you can see queued, active, completed, and failed image uploads without leaving the page.
 
@@ -190,7 +191,9 @@ The image deck combines the owner item's attachments with its direct board uploa
 
 Use **Select** for objects and marquee selection, Shift to extend selection, and **Hand**, Space-drag, middle-mouse drag, or trackpad scrolling to pan. Arrow keys move selected objects by one canvas unit; Shift+Arrow moves by ten. Image size controls preserve proportions. **Add object** creates text labels or color swatches; swatches accept a picker, hex value, or a color sampled from an image. Undo/redo applies during the current editing session. Smaller screens show an explicit **View only** workspace with browsing, pan, and zoom.
 
-Completed edits save automatically. **Saved** means the server confirmed persistence. Failed saves retain local work and offer retry; do not close the tab until work is saved or copied. When another tab saves first, autosave pauses. **Keep my changes as a copy** preserves the complete local composition in a separate board. **Open latest** requires confirmation; replacing the latest version requires comparison and explicit confirmation. This is conflict detection, not real-time collaboration.
+Completed edits save automatically. **Saved** means the server confirmed persistence. Failed saves retain local work and offer retry. When you reload the same browser tab and the saved board loads, **Restore draft** recovers completed edits that the server did not confirm. The draft lives in that tab's session storage, so save or copy your work before closing the tab. Drafts contain the layout and image references. Image files and in-progress uploads are handled separately.
+
+If the saved revision changed, restoring a draft pauses autosave and opens the same recovery options used for live save conflicts. **Keep my changes as a copy** preserves the local composition in a separate board. **Open latest** requires confirmation, and replacing the latest version requires comparison and explicit confirmation.
 
 Removing a placement or deleting a board preserves source images. Permanent source-image deletion is blocked while any board uses it, with the affected boards identified. Migrated boards retain access to already placed images even when those images belong to another item; those images do not become available to unrelated boards. Owner deletion is restricted while boards or direct uploads remain. Missing image files display placeholders so layout remains recoverable.
 
@@ -224,7 +227,7 @@ Boards store image references, text, swatches, geometry, back-to-front object or
 
 Run the isolated Python checks with `python -m unittest discover -s tests -p "test_*.py" -v` using the virtual environment. They cover migrations, board persistence, source ownership, revision conflicts, and existing capture/upload behavior without modifying the live database.
 
-Frontend checks use Node's built-in test runner: `node --test tests/board_frontend.test.cjs tests/test_workspace_recovery.cjs`. Node is only needed for these development checks; the application frontend has no build step. Controller tests do not replace browser checks for gestures, touch targets, responsive layout, and uploads.
+Frontend checks use Node's built-in test runner: `node --test tests/board_frontend.test.cjs tests/test_workspace_recovery.cjs tests/focus_editor.test.cjs tests/dashboard.test.cjs`. Node is only needed for these development checks; the application frontend has no build step. Controller tests do not replace browser checks for keyboard navigation, gestures, touch targets, responsive layout, and uploads.
 
 ## Next sensible steps
 

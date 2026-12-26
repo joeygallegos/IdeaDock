@@ -99,7 +99,7 @@ header label {
   padding:8px;
   border-radius:5px
 }
-#message {
+#message, #draft-warning {
   padding:12px 20px;
   margin:0;
   background:#fff2d3

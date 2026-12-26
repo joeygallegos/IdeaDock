@@ -2,6 +2,7 @@
 import base64
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -63,6 +64,32 @@ class ExistingWorkflowTests(unittest.TestCase):
         self.assertEqual([row.id for row in items.list_items(self.session, status=ItemStatus.done)], [item.id])
         item = items.update_item(self.session, item.id, ItemUpdate(status="next"))
         self.assertIsNone(item.completed_at)
+
+    def test_quick_views_respect_the_project_and_exclude_completed_items_from_overdue(self):
+        overdue = items.create_item(self.session, ItemCreate(
+            title="Overdue", epic_names=["Home"], due_date=date(2000, 1, 1),
+        ))
+        upcoming = items.create_item(self.session, ItemCreate(
+            title="Upcoming", epic_names=["Home"], due_date=date(2099, 1, 1),
+        ))
+        finished = items.create_item(self.session, ItemCreate(
+            title="Finished", epic_names=["Home"], due_date=date(2000, 1, 1),
+        ))
+        items.update_item(self.session, finished.id, ItemUpdate(status="done"))
+        items.create_item(self.session, ItemCreate(
+            title="Other project", epic_names=["Work"], due_date=date(2000, 1, 1),
+        ))
+        project = overdue.epics[0].id
+        for expected, filters in [
+            ({overdue.id, upcoming.id}, {"status": ItemStatus.inbox}),
+            ({overdue.id}, {"due_state": "overdue", "active_only": True}),
+            ({finished.id}, {"status": ItemStatus.done}),
+        ]:
+            with self.subTest(filters=filters):
+                self.assertEqual(
+                    {item.id for item in items.list_items(self.session, epic_id=project, **filters)},
+                    expected,
+                )
 
     def test_existing_item_upload_metadata_and_delete(self):
         item = items.create_item(self.session, ItemCreate(title="Inspiration"))

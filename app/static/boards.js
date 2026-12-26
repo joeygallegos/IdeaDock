@@ -28,6 +28,8 @@ class BoardWorkspace {
     this.asset = null;
     this.history = new C.History();
     this.saveState = null;
+    this.draftSnapshot = null;
+    this.pendingDraft = null;
     this.saving = false;
     this.timer = null;
     this.tool = 'select';
@@ -133,6 +135,84 @@ class BoardWorkspace {
     };
   }
 
+  draftKey(boardId = this.board.id) {
+    return `ideadock:board-draft:v1:${this.itemId}:${boardId}`;
+  }
+
+  draftWarning(text) {
+    $('draft-warning').textContent = text;
+    $('draft-warning').hidden = !text;
+  }
+
+  storeDraft(draft, key = this.draftKey()) {
+    try {
+      // Tab-scoped storage survives reloads without sharing unsaved work across tabs.
+      if (draft) window.sessionStorage.setItem(key, JSON.stringify(draft));
+      else window.sessionStorage.removeItem(key);
+      this.draftWarning('');
+    } catch {
+      this.draftWarning(draft
+        ? 'The latest edits could not be stored locally. Keep this tab open until they are saved.'
+        : 'The browser could not remove the local draft.');
+    }
+  }
+
+  offerDraft() {
+    try {
+      const stored = window.sessionStorage.getItem(this.draftKey());
+      if (!stored) return;
+      const draft = JSON.parse(stored);
+      const payload = draft?.payload;
+      const view = payload?.view;
+      if (!Number.isInteger(draft?.revision) || draft.revision < 1 || typeof payload?.name !== 'string'
+        || !view || ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom <= 0
+        || !Array.isArray(payload.objects) || !payload.objects.every(object =>
+          object && typeof object.id === 'string' && ['image', 'text', 'swatch'].includes(object.type)
+          && [object.x, object.y, object.width, object.height].every(Number.isFinite)
+        )) {
+        throw new Error('Invalid draft');
+      }
+      // Only editable board fields may come from storage; identity comes from the API.
+      this.pendingDraft = {
+        board: this.board,
+        snapshot: { revision: draft.revision, payload: this.payload(payload) },
+      };
+      $('draft-dialog').showModal();
+    } catch {
+      this.draftWarning('The browser could not read the local draft for this board.');
+    }
+  }
+
+  resolveDraft(restore) {
+    const pending = this.pendingDraft;
+    if (!pending) return;
+    this.pendingDraft = null;
+    $('draft-dialog').close();
+    // A board request already in flight can finish while the prompt is open.
+    if (pending.board !== this.board) return;
+    if (!restore) {
+      this.storeDraft(null);
+      return;
+    }
+
+    const { board: latest, snapshot: draft } = pending;
+    const payload = C.clone(draft.payload);
+    // The current item deck includes assets placed locally since the last save.
+    const assets = [...new Map([...latest.assets, ...this.assets].map(asset => [asset.key, asset])).values()];
+    this.accept({ ...latest, ...payload, assets, revision: draft.revision });
+    this.draftSnapshot = draft;
+    this.saveState.edit();
+    if (draft.revision !== latest.revision) {
+      this.saveState.conflict = true;
+      this.latest = latest;
+      this.status('Saved version changed — local edits retained');
+      this.showRecovery();
+    } else {
+      this.status('Draft restored — unsaved changes');
+      if (!this.readOnly) this.schedule();
+    }
+  }
+
   async loadCatalog() {
     // Search requests may finish out of order; only the latest result is selectable.
     const version = this.catalogVersion = (this.catalogVersion || 0) + 1;
@@ -171,10 +251,14 @@ class BoardWorkspace {
     }
     this.itemId = params.get('item') || '';
     try {
+      // Keep the board URL intact if fetching the saved version fails on reload.
+      if (this.itemId && params.get('board') && params.get('create') !== '1') {
+        await this.open(params.get('board'));
+        return;
+      }
       const loaded = await this.loadItemBoards();
       if (!loaded) return;
       if (params.get('create') === '1') await this.create();
-      else if (params.get('board')) await this.open(params.get('board'));
     } catch (error) {
       this.notice(error.message + ' Reload this page to retry.');
     }
@@ -184,6 +268,8 @@ class BoardWorkspace {
     const version = ++this.loadVersion, path = this.path();
     this.board = null;
     this.saveState = null;
+    this.draftSnapshot = null;
+    this.draftWarning('');
     this.selected.clear();
     this.asset = null;
     this.uploads = [];
@@ -286,6 +372,7 @@ class BoardWorkspace {
         await this.api(this.path(`/boards/${board.id}?revision=${board.revision}`), {
           method: 'DELETE'
         });
+        this.storeDraft(null, this.draftKey(board.id));
       } else {
         const name = await this.askName(verb === 'Rename' ? 'Board name' : 'Name for the board copy', verb === 'Rename' ? board.name : `${board.name} copy`);
         if (!name?.trim() || this.readOnly) return;
@@ -347,6 +434,7 @@ class BoardWorkspace {
         this.uploads = [];
         this.renderList();
         this.accept(board);
+        this.offerDraft();
       }
     }
     catch (error) {
@@ -361,6 +449,8 @@ class BoardWorkspace {
   accept(board) {
     this.board = board;
     this.saveState = new C.SaveState(board.revision);
+    this.draftSnapshot = null;
+    this.draftWarning('');
     this.history = new C.History();
     this.selected.clear();
     this.latest = null;
@@ -418,6 +508,9 @@ class BoardWorkspace {
 
   mark() {
     this.saveState.edit();
+    // Capture completed edits immediately, before the autosave delay or any reload.
+    this.draftSnapshot = { revision: this.saveState.revision, payload: this.payload() };
+    this.storeDraft(this.draftSnapshot);
     this.status('Unsaved changes');
     this.schedule();
   }
@@ -425,7 +518,7 @@ class BoardWorkspace {
   schedule() {
     clearTimeout(this.timer);
     if (!this.saveState.conflict) this.timer = setTimeout(() => this.save(), 650);
-    else this.status('Changed in another tab — local edits retained');
+    else this.status('Saved version changed — local edits retained');
   }
 
   change(fn) {
@@ -441,17 +534,37 @@ class BoardWorkspace {
     // Capture identity and generation: late responses from a previous board
     // must never overwrite the current workspace or acknowledge newer edits.
     const board = this.board, state = this.saveState, generation = state.generation;
+    const draft = this.draftSnapshot, draftKey = this.draftKey(board.id);
     this.saving = true;
     this.status('Saving…');
     try {
       const saved = await this.api(this.path(`/boards/${board.id}`), {
         method: 'PUT', body: JSON.stringify({
-          ...this.payload(board), revision: state.revision
+          ...(draft?.payload || this.payload(board)), revision: state.revision
         })
       });
-      if (this.board !== board) return;
+      if (this.board !== board) {
+        // An acknowledgement may clean up its own stored snapshot, never a newer
+        // draft or a draft the user is currently reviewing for the same board.
+        if (draft && (!this.board || this.draftKey() !== draftKey)) {
+          try {
+            const storage = window.sessionStorage;
+            if (storage.getItem(draftKey) === JSON.stringify(draft)) storage.removeItem(draftKey);
+          } catch {
+            // Preserve the stored draft if the browser denies access.
+          }
+        }
+        return;
+      }
       state.acknowledge(generation, saved.revision);
       board.revision = saved.revision;
+      if (this.draftSnapshot) {
+        // A response for older edits advances the base revision of the newer draft.
+        this.draftSnapshot = state.dirty
+          ? { ...this.draftSnapshot, revision: saved.revision }
+          : null;
+        this.storeDraft(this.draftSnapshot);
+      }
       const index = this.boards.findIndex(b => b.id === board.id);
       if (index >= 0) this.boards[index] = saved;
       this.status(state.dirty ? 'Unsaved changes' : 'Saved');
@@ -460,7 +573,7 @@ class BoardWorkspace {
       if (error.status === 409) {
         state.conflict = true;
         this.latest = error.detail.latest;
-        this.status('Changed in another tab — local edits retained');
+        this.status('Saved version changed — local edits retained');
         this.showRecovery();
       } else this.status("Couldn't save — your changes are still here");
     } finally {
@@ -477,12 +590,13 @@ class BoardWorkspace {
     $('replace').hidden = true;
     $('recovery-error').textContent = '';
     if (!$('conflict').open) $('conflict').showModal();
-    $('keep-copy').focus();
+    $(this.readOnly ? 'open-latest' : 'keep-copy').focus();
   }
 
   async recover(choice) {
     if (!this.saveState?.conflict || (this.readOnly && !['latest', 'compare'].includes(choice))) return;
     const local = this.board, generation = this.saveState.generation, wasOpen = $('conflict').open;
+    const draftKey = this.draftKey(local.id);
     // A recovery request may finish after its dialog was dismissed. Preserve
     // the workspace if the user has resumed editing or left that recovery UI.
     const stillCurrent = () => this.board === local && this.saveState.generation === generation && (!wasOpen || $('conflict').open);
@@ -504,9 +618,10 @@ class BoardWorkspace {
         this.renderList();
         $('conflict').close();
         this.accept(copied);
+        this.storeDraft(null, draftKey);
         await this.loadCatalog();
       } else if (choice === 'latest') {
-        if (!(await this.askConfirm('Open the latest saved board? Your current local edits will be left behind.', 'Open latest'))) return;
+        if (!(await this.askConfirm('Discard your local edits and open the latest saved board?', 'Open latest'))) return;
         // Refresh the reusable library with the recovered composition. Commit
         // neither result until both reads succeed and recovery is still active.
         const [latest, assets] = await Promise.all([
@@ -519,6 +634,7 @@ class BoardWorkspace {
         this.renderList();
         $('conflict').close();
         this.accept(latest);
+        this.storeDraft(null, draftKey);
         await this.loadCatalog();
       } else if (choice === 'compare') {
         this.latest = await this.api(this.path(`/boards/${local.id}`));
@@ -547,6 +663,7 @@ class BoardWorkspace {
         this.renderList();
         $('conflict').close();
         this.accept(saved);
+        this.storeDraft(null, draftKey);
         // Recovery can create or rename a board; refresh the global chooser too.
         await this.loadCatalog();
       }
@@ -1102,7 +1219,7 @@ class BoardWorkspace {
       this.tools();
       return;
     }
-    if (C.typing(event.target) || $('conflict').open || $('editor').open || $('confirm-dialog').open || $('name-dialog').open || !this.board) return;
+    if (C.typing(event.target) || $('draft-dialog').open || $('conflict').open || $('editor').open || $('confirm-dialog').open || $('name-dialog').open || !this.board) return;
     if (event.code === 'Space' && (
       event.target === $('canvas')
       || event.target === document.body
@@ -1224,6 +1341,9 @@ class BoardWorkspace {
     bind('workspace-new', () => this.create());
     bind('retry', () => this.save());
     bind('recovery', () => this.showRecovery());
+    bind('restore-draft', () => this.resolveDraft(true));
+    bind('discard-draft', () => this.resolveDraft(false));
+    $('draft-dialog').addEventListener('cancel', event => event.preventDefault());
     $('board-search').addEventListener('input', () => this.loadCatalog());
     bind('board-search-retry', () => this.loadCatalog());
     $('board-results').addEventListener('change', () => {
