@@ -6,44 +6,68 @@
     <title>Visual boards · IdeaDock</title>
     <link rel="stylesheet" href="/static/boards.css">
     <script defer src="/static/board-core.js"></script>
+    <script defer src="/static/board-export.js"></script>
     <script defer src="/static/boards.js"></script>
   </head>
   <body>
     <header>
       <a id="item-back" href="/">‹ IdeaDock</a>
-      <label for="board-search">Search visual boards
-        <input id="board-search" type="search" placeholder="Board name">
-      </label>
-      <label for="board-results">Visual Board
-        <select id="board-results"><option value="">Choose a visual board</option></select>
-      </label>
-      <span id="board-search-status" role="status" aria-live="polite"></span>
-      <button id="board-search-retry" hidden>Retry board search</button>
-      <span id="board-owner"></span>
-      <h1>Visual boards</h1>
-      <span id="view-only" hidden>View only</span>
-      <span id="status" role="status" aria-live="polite"></span>
-      <button id="retry" class="edit" hidden>Retry save</button>
-      <button id="recovery" hidden>Review options</button>
+      <div class="board-heading">
+        <h1>Visual boards</h1>
+        <span id="board-owner"></span>
+      </div>
+      <div class="header-actions">
+        <span id="view-only" hidden>Browse + capture</span>
+        <span id="status" role="status" aria-live="polite"></span>
+        <button id="retry" hidden>Retry save</button>
+        <button id="recovery" hidden>Review options</button>
+        <button id="board-search-toggle" type="button" popovertarget="board-finder">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5"></circle>
+            <path d="m16 16 4.5 4.5"></path>
+          </svg>
+          Search across items
+        </button>
+      </div>
+      <section id="board-finder" popover aria-labelledby="board-finder-title">
+        <div class="finder-heading">
+          <h2 id="board-finder-title">Search boards across items</h2>
+          <button type="button" popovertarget="board-finder" popovertargetaction="hide" aria-label="Close board search">×</button>
+        </div>
+        <label for="board-search">Search by board name
+          <input id="board-search" type="search" placeholder="Board name" autocomplete="off" autofocus>
+        </label>
+        <label for="board-results">Boards
+          <select id="board-results"><option value="">Choose a visual board</option></select>
+        </label>
+        <span id="board-search-status" role="status" aria-live="polite"></span>
+        <button id="board-search-retry" hidden>Retry board search</button>
+      </section>
     </header>
     <p id="message" role="status" hidden></p>
     <p id="draft-warning" role="status" hidden></p>
     <main id="list">
       <div class="list-heading">
-        <p>Create a named board for this item, then upload images inside it.</p>
+        <p class="edit">Create a named board for this item, then upload images inside it.</p>
         <button id="new-board" class="primary edit" disabled>Create board</button>
       </div>
       <div id="boards" class="cards"></div>
     </main>
     <main id="workspace" hidden>
       <nav class="workspace-bar" aria-label="Board controls">
-        <button id="back">All boards</button>
+        <button id="back">This item’s boards</button>
         <select id="switcher" aria-label="Switch board"></select>
         <button id="workspace-new" class="edit">New board</button>
         <button id="undo" class="edit" data-tip="Undo (Ctrl+Z)">Undo</button>
         <button id="redo" class="edit" data-tip="Redo (Ctrl+Shift+Z)">Redo</button>
         <button id="deck-toggle" aria-expanded="true">Images</button>
-        <button id="objects-toggle">Objects / details</button>
+        <button id="objects-toggle" aria-controls="details" aria-expanded="false">Find objects</button>
+        <button id="quick-capture" class="primary" type="button" hidden>Quick capture</button>
+        <button id="export" type="button" popovertarget="export-actions">Export</button>
+        <div id="export-actions" class="board-actions" popover aria-label="Board export formats">
+          <button id="export-png" type="button">Download PNG</button>
+          <button id="export-pdf" type="button">Download PDF</button>
+        </div>
       </nav>
       <div class="work-area">
         <aside id="deck">
@@ -62,34 +86,53 @@
           <div class="canvas-tools">
             <button id="select" class="edit" aria-pressed="true" data-tip="Select objects or drag a marquee">Select</button>
             <button id="hand" aria-pressed="false" data-tip="Pan the canvas (Space temporarily)">Hand</button>
-            <details class="edit">
-              <summary>Add object</summary>
-              <div class="popover">
+            <button id="snap" class="edit" aria-pressed="true" data-tip="Snap to other objects while dragging">Snap</button>
+            <button id="add-image" class="primary edit" aria-controls="deck">Add image</button>
+            <div id="add-object" class="action-disclosure edit">
+              <button id="add-object-toggle" type="button" aria-expanded="false" aria-controls="add-object-actions">
+                <span class="disclosure-arrow" aria-hidden="true">▸</span> Add object
+              </button>
+              <div id="add-object-actions" class="popover" hidden>
                 <button id="text">Text label</button>
                 <button id="swatch">Color swatch</button>
               </div>
-            </details>
-            <button id="sample" class="edit">Sample from image</button>
+            </div>
+            <button id="sample" class="edit">Pick color from image</button>
           </div>
-          <div id="selection-tools" hidden>
-            <span id="selection-count"></span>
-            <button id="duplicate" class="edit">Duplicate</button>
-            <button id="back-layer" class="edit">Send to back</button>
-            <button id="front-layer" class="edit">Bring to front</button>
-            <button id="remove" class="edit">Remove from board</button>
-            <button id="edit-object" class="edit">Edit object</button>
+          <div class="canvas-overlays">
+            <div id="selection-tools" hidden>
+              <span id="selection-count"></span>
+              <button id="duplicate" class="edit">Duplicate</button>
+              <button id="back-layer" class="edit">Send to back</button>
+              <button id="front-layer" class="edit">Bring to front</button>
+              <button id="remove" class="edit">Remove from board</button>
+              <button id="edit-object" class="edit">Edit object</button>
+              <button id="arrange" class="edit" type="button" popovertarget="arrange-actions" hidden>Arrange</button>
+              <div id="arrange-actions" class="board-actions" popover aria-label="Arrange selected objects">
+                <button type="button" data-arrange="x-start">Align left</button>
+                <button type="button" data-arrange="x-center">Align horizontal centers</button>
+                <button type="button" data-arrange="x-end">Align right</button>
+                <button type="button" data-arrange="y-start">Align top</button>
+                <button type="button" data-arrange="y-center">Align vertical centers</button>
+                <button type="button" data-arrange="y-end">Align bottom</button>
+                <button type="button" data-arrange="x-space">Space evenly horizontally</button>
+                <button type="button" data-arrange="y-space">Space evenly vertically</button>
+              </div>
+            </div>
+            <p id="hint" hidden>
+              Shift-click toggles objects; Shift-drag adds a marquee selection.
+              <button id="dismiss-hint">Dismiss</button>
+            </p>
+            <p id="sampling" hidden>Choose a color from an image · Esc to cancel</p>
           </div>
-          <p id="hint" hidden>
-            Shift-click toggles objects; Shift-drag adds a marquee selection.
-            <button id="dismiss-hint">Dismiss</button>
-          </p>
-          <p id="sampling" hidden>Choose a color from an image · Esc to cancel</p>
           <div id="canvas" tabindex="0" aria-label="Canvas. Arrow keys move selected objects; Space-drag pans.">
             <div id="world"></div>
             <div id="marquee" hidden></div>
+            <div id="snap-x" class="snap-guide" hidden></div>
+            <div id="snap-y" class="snap-guide" hidden></div>
             <div id="empty">
               <h2>Start this visual direction</h2>
-              <p>Drag an image here, or select one and choose Add to board.</p>
+              <p>Choose Add image or drag an image here.</p>
               <div class="edit">
                 <button id="empty-upload">Upload images</button>
                 <button id="empty-text">Add text label</button>
@@ -98,14 +141,21 @@
             </div>
           </div>
           <div class="navigation">
+            <button id="map-toggle" aria-controls="board-map" aria-expanded="false">Minimap</button>
             <button id="zoom-out" data-tip="Zoom out" aria-label="Zoom out">−</button>
             <output id="zoom">100%</output>
             <button id="zoom-in" data-tip="Zoom in" aria-label="Zoom in">+</button>
             <button id="fit">Fit board</button>
           </div>
+          <button id="board-map" type="button" aria-label="Board minimap. Click to jump, use arrow keys to pan, or press Enter to fit the board." hidden>
+            <canvas id="map-image" width="288" height="160" aria-hidden="true"></canvas>
+          </button>
         </section>
         <aside id="details" hidden>
           <h2>Objects and details</h2>
+          <label class="search">Find objects
+            <input id="object-search" type="search" placeholder="Text, image name, or color" autocomplete="off">
+          </label>
           <div id="object-list"></div>
           <button id="details-close">Close details</button>
         </aside>
@@ -116,6 +166,20 @@
       <p id="confirm-message"></p>
       <button id="confirm-cancel" type="button" autofocus>Cancel</button>
       <button id="confirm-proceed" type="button">Continue</button>
+    </dialog>
+    <dialog id="capture-dialog" aria-labelledby="capture-title">
+      <form id="capture-form">
+        <h2 id="capture-title">Quick capture</h2>
+        <label>Photo
+          <input id="capture-photo" type="file" accept="image/jpeg,image/png,image/gif,image/webp">
+        </label>
+        <label>Note
+          <textarea id="capture-note" maxlength="280" rows="4" placeholder="Write a short note"></textarea>
+        </label>
+        <p id="capture-status" role="status" aria-live="polite"></p>
+        <button id="capture-cancel" type="button">Cancel</button>
+        <button id="capture-submit" class="primary" type="submit">Add to board</button>
+      </form>
     </dialog>
     <dialog id="name-dialog">
       <form id="name-form">
@@ -160,7 +224,7 @@
       <h2>The saved board changed</h2>
       <p>Your local edits are still here. Choose how to recover them.</p>
       <p id="recovery-error" role="alert"></p>
-      <button id="keep-copy" class="primary edit" autofocus>Keep my changes as a copy</button>
+      <button id="keep-copy" class="primary" autofocus>Keep my changes as a copy</button>
       <button id="open-latest">Open latest</button>
       <button id="compare">Compare versions</button>
       <div id="comparison" hidden></div>

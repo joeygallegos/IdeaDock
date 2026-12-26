@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const C = require('../app/static/board-core.js');
+const E = require('../app/static/board-export.js');
 
 test('screen coordinates and zoom keep the pointer over the same canvas point', () => {
   const view = { x: -130, y: 240, zoom: .4 };
@@ -35,6 +36,62 @@ test('save acknowledgement leaves edits made in flight dirty', () => {
 });
 test('invalid hex does not become a valid color', () => { assert.equal(C.hex('#abc123'), '#ABC123'); assert.equal(C.hex('red'), null); assert.equal(C.hex('#123'), null); });
 
+test('alignment uses selection bounds and spacing uses equal gaps across mixed sizes', () => {
+  const objects = [
+    { id: 'c', x: 140, y: 30, width: 40, height: 30 },
+    { id: 'a', x: -40, y: -20, width: 20, height: 50 },
+    { id: 'b', x: 0, y: 0, width: 60, height: 10 },
+  ];
+  assert.deepEqual(C.arrange(objects, 'x-space').map(o => [o.id, o.x]), [['c', 140], ['a', -40], ['b', 30]]);
+  assert.deepEqual(C.arrange(objects, 'y-end').map(o => o.y + o.height), [60, 60, 60]);
+  assert.deepEqual(C.arrange(objects, 'x-center').map(o => o.x + o.width / 2), [70, 70, 70]);
+  assert.equal(C.arrange(objects.slice(0, 2), 'x-space')[1], objects[1]);
+  assert.equal(objects[2].x, 0);
+});
+
+test('snap guides choose the closest anchors and apply one offset to the whole selection', () => {
+  const moving = [{ x: -20, y: 10, width: 10, height: 15 }, { x: 0, y: 20, width: 10, height: 10 }];
+  const other = [{ x: 40, y: 80, width: 20, height: 20 }];
+  assert.deepEqual(C.snapMove(moving, other, 28, 51, 4), { dx: 30, dy: 50, x: 40, y: 80 });
+  assert.deepEqual(C.snapMove(moving, other, 28, 51, .5), { dx: 28, dy: 51, x: null, y: null });
+});
+
+test('the minimap scales distant and negative coordinates into its viewport', () => {
+  const objects = [{ x: -80000, y: -250, width: 100, height: 80 }, { x: 20000, y: 100, width: 120, height: 100 }];
+  const view = C.mapView(objects, 288, 160);
+  assert.ok(view.zoom < .05);
+  const x = objects[0].x * view.zoom + view.x, y = objects[0].y * view.zoom + view.y;
+  assert.ok(x >= 7.99 && y > 0);
+  assert.ok((objects[1].x + objects[1].width) * view.zoom + view.x <= 280.01);
+  assert.ok(Math.abs(C.point(x, y, view).x - objects[0].x) < .00001);
+  assert.equal(C.mapView([], 288, 160), null);
+});
+
+test('board export is padded, bounded, and rejects empty compositions', () => {
+  assert.throws(() => E.exportFrame([], C.bounds), /before exporting/);
+  const frame = E.exportFrame([{ x: -400, y: -80, width: 120000, height: 80000 }], C.bounds);
+  assert.equal(frame.x, -424);
+  assert.equal(frame.y, -104);
+  assert.ok(frame.width <= 4096 && frame.width * frame.height <= 12_000_000);
+  assert.ok(frame.scale < 1);
+});
+
+test('PDF export has one image page and byte-accurate cross references', async () => {
+  const jpeg = new Uint8Array([255, 216, 128, 129, 255, 217]);
+  const pdf = E.imageToPdf(jpeg, 4096, 1024);
+  const bytes = Buffer.from(await pdf.arrayBuffer());
+  const file = bytes.toString('latin1');
+  assert.equal(pdf.type, 'application/pdf');
+  assert.match(file, /^%PDF-1\.4/);
+  assert.match(file, /\/MediaBox \[0 0 1440 360\]/);
+  assert.match(file, /\/Filter \/DCTDecode \/Length 6/);
+  assert.ok(bytes.includes(jpeg));
+  const index = Number(file.match(/startxref\n(\d+)/)[1]);
+  const offsets = file.slice(index).split('\n').slice(3, 8);
+  assert.equal(offsets.length, 5);
+  offsets.forEach((entry, i) => assert.ok(file.slice(Number(entry.split(' ')[0])).startsWith(`${i + 1} 0 obj\n`)));
+});
+
 // Exercise the real controller without a browser dependency. Only DOM surfaces
 // used by the tested methods are stubbed; API completion remains asynchronous.
 function workspace() {
@@ -64,6 +121,166 @@ function workspace() {
   app.loadCatalog = async () => {};
   return { app, node, context };
 }
+
+test('arrange updates only selected objects and undoes in one step', () => {
+  const { app } = workspace();
+  app.board.objects.push(
+    { id: 'other', x: -50, y: 40, width: 10, height: 40 },
+    { id: 'label', x: 100, y: 200, width: 60, height: 35 },
+  );
+  app.selected.add('label');
+  app.storeDraft = () => {};
+  const original = C.clone(app.board.objects);
+  app.arrange('x-end');
+  assert.deepEqual(app.board.objects.map(o => [o.id, o.x]), [['text', 60], ['other', -50], ['label', 100]]);
+  app.arrange('x-end');
+  assert.equal(app.history.past.length, 1);
+  app.undo();
+  assert.deepEqual(app.board.objects, original);
+});
+
+test('finding an image by caption centers it without changing mobile board geometry', () => {
+  const { app, node, context } = workspace();
+  app.readOnly = true;
+  app.view = () => {};
+  app.board.assets = [{ key: 'project:1', original_filename: 'inspiration.png', caption: 'Blue tile' }];
+  app.board.objects.push({ id: 'tile', type: 'image', asset_key: 'project:1', x: 600, y: -280, width: 140, height: 80 });
+  const original = C.clone(app.board.objects);
+  const list = node('object-list');
+  list.children = [];
+  list.replaceChildren = () => { list.children = []; };
+  list.append = child => list.children.push(child);
+  node('canvas').getBoundingClientRect = () => ({ width: 400, height: 300 });
+  node('objects-toggle').setAttribute = () => {};
+  node('world').children = [{ dataset: { id: 'tile' }, focus() {} }];
+  context.document.createElement = tag => node(`created-${tag}`);
+  node('created-button').setAttribute = () => {};
+  node('object-search').value = 'BLUE TILE';
+
+  app.renderDetails(new Map([['project:1', 'inspiration.png']]));
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].textContent, 'inspiration.png');
+  list.children[0].listeners.click();
+  assert.deepEqual(C.clone(app.board.view), { x: -470, y: 390, zoom: 1 });
+  assert.deepEqual(app.board.objects, original);
+  assert.equal(node('details').hidden, true);
+  assert.equal(app.scheduled, undefined);
+});
+
+test('minimap clicks and arrows navigate the mobile camera without persisting changes', () => {
+  const { app, node } = workspace();
+  app.readOnly = true;
+  app.view = () => {};
+  app.mapView = { x: 50, y: 50, zoom: .5 };
+  node('canvas').getBoundingClientRect = () => ({ width: 400, height: 300 });
+  const map = node('map-image');
+  map.width = 288;
+  map.height = 160;
+  map.getBoundingClientRect = () => ({ left: 10, top: 20, width: 144, height: 80 });
+  app.jumpOnMap({ clientX: 60, clientY: 60, detail: 1 });
+  assert.deepEqual(C.clone(app.board.view), { x: 100, y: 90, zoom: 1 });
+  let handled = false;
+  app.panFromMap({ key: 'ArrowRight', preventDefault() {}, stopPropagation() { handled = true; } });
+  assert.equal(handled, true);
+  assert.deepEqual(C.clone(app.board.view), { x: 0, y: 90, zoom: 1 });
+  assert.equal(app.scheduled, undefined);
+});
+
+test('mobile quick capture appends a note and saves the desktop camera using the active revision', async () => {
+  const { app, node } = workspace();
+  app.readOnly = true;
+  app.saveState = new C.SaveState(3);
+  app.editView = { x: -12, y: 50, zoom: .8 };
+  app.storeDraft = () => {};
+  node('canvas').getBoundingClientRect = () => ({ width: 360, height: 480 });
+  let payload;
+  app.api = async (path, options) => {
+    assert.equal(path, '/api/items/1/boards/1');
+    assert.equal(options.method, 'PUT');
+    payload = JSON.parse(options.body);
+    return { ...app.board, revision: 4 };
+  };
+  await app.capture(null, 'New note');
+  assert.equal(app.draftSnapshot.capture, true);
+  assert.equal(app.board.objects[1].y, 64);
+  assert.equal(app.board.objects[1].text, 'New note');
+  assert.equal(node('quick-capture').disabled, true);
+  assert.notDeepEqual(C.clone(app.board.view), app.editView);
+  await app.save();
+  assert.deepEqual(payload.view, app.editView);
+  assert.equal(payload.revision, 3);
+  assert.equal(payload.capture, undefined);
+  assert.equal(app.draftSnapshot, null);
+  assert.equal(node('quick-capture').disabled, false);
+});
+
+test('mobile capture keeps a conflicted upload local and offers copy recovery', async () => {
+  const { app, node, context } = workspace();
+  app.readOnly = true;
+  app.saveState = new C.SaveState(1);
+  app.editView = { x: 17, y: 21, zoom: 1 };
+  app.storeDraft = app.renderDeck = app.renderList = () => {};
+  app.assets = [];
+  context.FormData = FormData;
+  node('canvas').getBoundingClientRect = () => ({ width: 360, height: 480 });
+  const asset = { key: 'project:5', file_url: '/uploads/photo.png' };
+  app.imagePlacement = async () => ({ id: 'photo', type: 'image', asset_key: asset.key, width: 40, height: 30 });
+  app.api = async (path, options) => {
+    assert.equal(path, '/api/items/1/board-assets');
+    assert.ok(options.body.get('file'));
+    return asset;
+  };
+  await app.capture(new Blob(['photo'], { type: 'image/png' }), 'Another note');
+  assert.equal(app.assets[0], asset);
+  assert.equal(app.board.objects[1].asset_key, asset.key);
+  assert.equal(app.board.objects[2].y, 110);
+
+  app.api = async () => { throw { status: 409, detail: { latest: { id: 1, revision: 2 } } }; };
+  await app.save();
+  assert.equal(app.saveState.conflict, true);
+  assert.equal(node('conflict').open, true);
+  assert.equal(node('keep-copy').hidden, false);
+  assert.equal(app.draftSnapshot.payload.objects.length, 3);
+  app.askName = async () => 'Capture copy';
+  app.accept = () => {};
+  app.api = async (path, options) => {
+    assert.equal(path, '/api/items/1/boards/1/copy');
+    assert.equal(options.method, 'POST');
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.objects[1].asset_key, asset.key);
+    assert.deepEqual(payload.view, app.editView);
+    return { id: 4, name: payload.name };
+  };
+  await app.recover('copy');
+  assert.equal(app.boards.at(-1).name, 'Capture copy');
+});
+
+test('a failed or late mobile photo upload cannot add objects to another board', async () => {
+  const { app, node, context } = workspace();
+  app.readOnly = true;
+  app.saveState = new C.SaveState(1);
+  context.FormData = FormData;
+  const file = new Blob(['photo'], { type: 'image/png' });
+  app.api = async () => { throw new Error('Offline'); };
+  await app.capture(file, 'Keep this note');
+  assert.equal(node('capture-status').textContent, 'Offline');
+  assert.equal(app.board.objects.length, 1);
+  assert.equal(app.saveState.dirty, false);
+
+  let resolve;
+  app.api = () => new Promise(done => { resolve = done; });
+  app.imagePlacement = async () => ({ id: 'old-photo', type: 'image' });
+  const pending = app.capture(file, 'Original board only');
+  assert.equal(await app.canLeave(), false);
+  const original = app.board;
+  app.board = { ...original, id: 2, objects: [] };
+  app.loadVersion++;
+  resolve({ key: 'project:6' });
+  await pending;
+  assert.equal(original.objects.length, 1);
+  assert.equal(app.board.objects.length, 0);
+  assert.equal(app.capturing, false);
+});
 test('controller preserves in-flight edits and schedules the next save', async () => {
   const { app } = workspace(); let resolve; app.api = () => new Promise(r => { resolve = r; });
   const saving = app.save(); app.saveState.edit(); resolve({ ...app.board, revision: 2 }); await saving;
@@ -179,7 +396,7 @@ test('cancelling confirmation never opens latest or replaces the saved version',
 test('View only rejects mutation methods even when invoked directly', async () => {
   const { app } = workspace(); app.readOnly = true; app.saveState.conflict = true; const local = C.clone(app.board); let requests = 0; app.api = async () => { requests++; };
   app.change(() => { throw new Error('mutation invoked'); }); app.remove(); app.duplicate(); app.layer(true); app.undo(); app.commitEditor(); app.edit('text');
-  await app.place({ key: 'project:1' }); await app.upload([]); await app.create(); await app.manage(app.board, 'Delete'); await app.recover('copy'); await app.recover('replace'); await app.save();
+  await app.place('project:1'); await app.upload([]); await app.create(); await app.manage(app.board, 'Delete'); await app.recover('copy'); await app.recover('replace'); await app.save();
   assert.deepEqual(app.board, local); assert.equal(requests, 0);
 });
 test('sub-threshold pointer motion does not mutate or silently become unsaved', () => {
@@ -236,6 +453,223 @@ function interactionWorkspace() {
   app.bind();
   return harness;
 }
+
+test('Add image opens the deck and focuses search or upload as appropriate', () => {
+  const { app, node } = interactionWorkspace();
+  let focused;
+  node('search').focus = () => { focused = 'search'; };
+  node('upload').focus = () => { focused = 'upload'; };
+  node('deck-toggle').setAttribute = (name, value) => {
+    assert.equal(name, 'aria-expanded');
+    assert.equal(value, 'true');
+  };
+  for (const [assets, expected] of [[[], 'upload'], [[{ key: 'item:1' }], 'search']]) {
+    app.assets = assets;
+    node('deck').hidden = true;
+    node('add-image').listeners.click();
+    assert.equal(node('deck').hidden, false);
+    assert.equal(focused, expected);
+  }
+  app.readOnly = true;
+  node('deck').hidden = true;
+  node('add-image').listeners.click();
+  assert.equal(node('deck').hidden, true);
+});
+
+test('board menu Escape closes the disclosure and restores focus', () => {
+  const { app, node } = interactionWorkspace();
+  let focused = false, prevented = false;
+  const menu = {
+    firstElementChild: {
+      focus() { focused = true; },
+      setAttribute(name, value) { assert.equal(name, 'aria-expanded'); assert.equal(value, 'false'); }
+    },
+    lastElementChild: { hidden: false }
+  };
+  const target = { closest: selector => selector === '.action-disclosure' ? menu : null };
+  app.selected.add('text');
+  app.remove = () => assert.fail('Delete inside an open menu must not remove an object');
+  node('document').listeners.keydown({ key: 'Delete', target });
+  node('document').listeners.keydown({
+    key: 'Escape', target,
+    preventDefault() { prevented = true; }
+  });
+  assert.equal(menu.lastElementChild.hidden, true);
+  assert.equal(focused, true);
+  assert.equal(prevented, true);
+});
+
+test('moving focus outside a board menu closes it without taking focus back', () => {
+  const { node } = interactionWorkspace();
+  const inside = {}, outside = {};
+  const menu = {
+    firstElementChild: {
+      focus() { assert.fail('The next control must retain focus'); },
+      setAttribute(name, value) { assert.equal(name, 'aria-expanded'); assert.equal(value, 'false'); }
+    },
+    lastElementChild: { hidden: false },
+    contains: target => target === inside
+  };
+  const target = { closest: selector => selector === '.action-disclosure' ? menu : null };
+  node('document').listeners.focusout({ target, relatedTarget: inside });
+  assert.equal(menu.lastElementChild.hidden, false);
+  node('document').listeners.focusout({ target, relatedTarget: outside });
+  assert.equal(menu.lastElementChild.hidden, true);
+});
+
+test('image library focus protects canvas objects and keeps Undo available', () => {
+  const { app, node } = interactionWorkspace();
+  const original = app.board.objects[0];
+  const add = { tagName: 'BUTTON', closest: selector => selector === '#deck' ? node('deck') : null };
+  let removed = 0, undone = 0;
+  app.change = mutation => mutation();
+  app.remove = () => { removed++; };
+  app.undo = () => { undone++; };
+  const keydown = node('document').listeners.keydown;
+  for (const key of ['ArrowRight', 'Delete', 'Backspace']) {
+    keydown({ key, target: add, preventDefault() { assert.fail('Library keys must retain their normal behavior'); } });
+  }
+  assert.equal(app.board.objects[0].x, original.x);
+  assert.equal(removed, 0);
+  keydown({ key: 'z', ctrlKey: true, target: add, preventDefault() {} });
+  assert.equal(undone, 1);
+  keydown({ key: 'ArrowRight', target: node('canvas'), preventDefault() {} });
+  assert.equal(app.board.objects[0].x, original.x + 1);
+  keydown({ key: 'Delete', target: node('canvas'), preventDefault() {} });
+  assert.equal(removed, 1);
+});
+
+test('compact image names omit an upload UUID and keep normal filenames intact', () => {
+  const { context } = workspace();
+  assert.equal(vm.runInContext("imageLabel({ original_filename: 'bahn-mi-994b220eac524a62bb53240c4059370c.png' })", context), 'bahn-mi.png');
+  assert.equal(vm.runInContext("imageLabel({ original_filename: 'bahn mi-2026.png' })", context), 'bahn mi-2026.png');
+});
+
+test('image search clears stale previews and colliding names stay distinct in the deck and canvas', () => {
+  const { app, node, context } = workspace();
+  const makeElement = () => ({
+    children: [], dataset: {}, attributes: {}, listeners: {}, style: {},
+    get childElementCount() { return this.children.length; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren() { this.children = []; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(type, handler) { this.listeners[type] = handler; }
+  });
+  const grid = makeElement(), preview = makeElement(), world = makeElement(), details = makeElement();
+  const query = node('search');
+  node('arrange-actions').querySelectorAll = () => [];
+  context.document.createElement = makeElement;
+  const elements = new Map([['asset-grid', grid], ['asset-preview', preview], ['world', world], ['object-list', details]]);
+  context.document.getElementById = id => elements.get(id) || node(id);
+  const first = { key: 'project:1', original_filename: 'map-994b220eac524a62bb53240c4059370c.png' };
+  const second = { key: 'project:2', original_filename: 'map-aaaaaaaaaaaa4aaabaaaaaaaaaaaaaaa.png' };
+  const placed = [];
+  app.place = key => placed.push(key);
+  app.assets = [first];
+
+  query.value = 'map.png';
+  app.renderDeck();
+  const [thumbnail, add] = grid.children[0].children;
+  assert.equal(thumbnail.children[1].textContent, 'map.png');
+  assert.equal(thumbnail.title, first.original_filename);
+  add.listeners.click();
+  thumbnail.listeners.click();
+  const oldAdd = preview.children.at(-1);
+  oldAdd.listeners.click();
+  assert.deepEqual(placed, [first.key, first.key]);
+
+  query.value = 'does not match';
+  app.renderDeck();
+  assert.equal(grid.children[0].textContent, 'No images match your search.');
+  assert.equal(preview.childElementCount, 0);
+  oldAdd.listeners.click();
+  assert.equal(placed.length, 2);
+
+  query.value = first.original_filename;
+  app.renderDeck();
+  grid.children[0].children[0].listeners.click();
+  const previousOwnerAdd = preview.children.at(-1);
+  app.assets = [second];
+  app.renderDeck();
+  assert.equal(preview.childElementCount, 0);
+  previousOwnerAdd.listeners.click();
+  assert.equal(placed.length, 2);
+
+  query.value = 'map.png';
+  app.assets = [first, second];
+  app.renderDeck();
+  assert.deepEqual(grid.children.map(tile => tile.children[1].attributes['aria-label']),
+    [`Add ${first.original_filename} to board`, `Add ${second.original_filename} to board`]);
+
+  delete app.render;
+  app.view = () => {};
+  app.board.assets = [first, second];
+  app.board.objects = app.board.assets.map((asset, index) => ({
+    type: 'image', id: `image-${index}`, asset_key: asset.key, x: 0, y: 0, width: 40, height: 40
+  }));
+  app.render();
+  assert.deepEqual(world.children.map(image => image.attributes['aria-label']),
+    [`image: ${first.original_filename}`, `image: ${second.original_filename}`]);
+  assert.deepEqual(details.children.map(image => image.textContent),
+    [first.original_filename, second.original_filename]);
+});
+
+test('image placement requires a current library asset before and after decoding', async () => {
+  const { app, context } = workspace();
+  let finishDecode;
+  context.Image = class { decode() { return new Promise(resolve => { finishDecode = resolve; }); } };
+  app.center = () => ({ x: 0, y: 0 });
+  app.change = mutation => mutation();
+  app.assets = [];
+  await app.place('project:1');
+  assert.equal(finishDecode, undefined);
+
+  const asset = { key: 'project:1', file_url: '/image.png' };
+  app.assets = [asset];
+  const pending = app.place(asset.key);
+  app.assets = [];
+  finishDecode();
+  await pending;
+  assert.equal(app.board.objects.length, 1);
+  assert.equal(app.board.assets.length, 0);
+
+  app.assets = [asset];
+  const allowed = app.place(asset.key);
+  finishDecode();
+  await allowed;
+  assert.equal(app.board.objects.length, 2);
+  assert.equal(app.board.objects[1].asset_key, asset.key);
+});
+
+test('board finder keeps navigation and edit keys out of the canvas', () => {
+  const { app, node } = interactionWorkspace();
+  node('board-results').closest = selector => selector === '#board-finder' ? node('board-finder') : null;
+  app.change = app.remove = app.undo = () => assert.fail('Search must not edit the board');
+  for (const key of ['ArrowDown', 'ArrowLeft', 'Delete', 'Backspace', 'z']) {
+    node('document').listeners.keydown({
+      key, ctrlKey: true, target: node('board-results'),
+      preventDefault() { assert.fail('Search controls retain native keyboard behavior'); },
+    });
+  }
+});
+
+test('board finder closes only after its chosen board is accepted', async () => {
+  for (const accepted of [false, true]) {
+    const { app, node } = interactionWorkspace();
+    const chosen = { id: 9, item_id: 2 };
+    app.catalog = [chosen];
+    node('board-results').value = '9';
+    let closed = 0;
+    node('board-finder').hidePopover = () => { closed++; };
+    app.open = async (id, itemId) => {
+      assert.equal(id, chosen.id);
+      assert.equal(itemId, chosen.item_id);
+      if (accepted) { app.board = chosen; app.itemId = String(itemId); }
+    };
+    await node('board-results').listeners.change();
+    assert.equal(closed, accepted ? 1 : 0);
+  }
+});
 
 test('Space-drag pans the camera without moving or changing selected objects', () => {
   const { app, node } = interactionWorkspace();
@@ -421,24 +855,32 @@ test('named board link opens its board without creating another', async () => {
   assert.equal(app.opened, true);
 });
 
-test('cancelling board naming performs no writes and confirmed creation opens the board', async () => {
-  const { app } = workspace();
+test('cancelling board naming performs no writes and confirmed creation notifies the original tab', async () => {
+  const { app, context } = workspace();
+  const messages = [];
+  context.window.BroadcastChannel = class {
+    constructor(name) { assert.equal(name, 'ideadock:board-created'); }
+    postMessage(itemId) { messages.push(itemId); }
+    close() {}
+  };
   app.canLeave = async () => true;
   app.askName = async () => null;
   app.api = async () => assert.fail('Cancelled creation must not write');
   await app.create();
+  assert.deepEqual(messages, []);
   app.askName = async () => 'My board';
   app.api = async (path, options) => {
     assert.equal(path, '/api/items/1/boards');
     assert.equal(options.method, 'POST');
     assert.deepEqual(JSON.parse(options.body), { name: 'My board' });
-    return { id: 8, name: 'My board' };
+    return { id: 8, item_id: 1, name: 'My board' };
   };
   app.renderList = () => {};
   app.loadCatalog = async () => {};
   app.accept = board => { app.board = board; };
   await app.create();
   assert.equal(app.board.id, 8);
+  assert.deepEqual(messages, [1]);
 });
 
 test('uploads before a board is open do not enter the upload queue', async () => {
@@ -468,6 +910,30 @@ test('item board listings ignore stale responses and clear when no item is selec
   await app.loadItemBoards('');
   assert.equal(app.itemBoards.length, 0);
   assert.equal(app.itemBoardsLoading, false);
+});
+
+test('a board notification refreshes the catalog and keeps the open item list until its refresh completes', async () => {
+  const app = dashboard();
+  const requests = [];
+  let finishRefresh;
+  app.focusMode = true;
+  app.focusDraft = { id: 2 };
+  app.itemBoards = [{ id: 7 }];
+  app.fetchJson = url => {
+    requests.push(url);
+    if (url === '/api/items/2/boards') {
+      return new Promise(resolve => { finishRefresh = resolve; });
+    }
+    return Promise.resolve([]);
+  };
+  await app.refreshBoardLists('1');
+  assert.deepEqual(requests, ['/api/boards?q=']);
+  const refresh = app.refreshBoardLists('2');
+  assert.equal(app.itemBoards[0].id, 7);
+  assert.deepEqual(requests.slice(1), ['/api/boards?q=', '/api/items/2/boards']);
+  finishRefresh([{ id: 8 }]);
+  await refresh;
+  assert.equal(app.itemBoards[0].id, 8);
 });
 
 test('failed item board listing reports failure instead of claiming the item is empty', async () => {

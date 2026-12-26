@@ -82,16 +82,114 @@ header {
   padding:10px 20px;
   border-bottom:1px solid #dcdde5;
   background:white;
-  flex-wrap:wrap
+  min-height:76px
 }
 header h1 {
   font-size:18px;
-  margin:0 auto 0 0
+  margin:0;
+  letter-spacing:-.4px
 }
-header label {
+.board-heading {
+  flex:1;
+  min-width:0;
+  border-left:1px solid #e4e5ec;
+  padding-left:20px
+}
+#item-back {
+  flex-shrink:0;
+  text-decoration:none;
+  font-weight:700
+}
+#board-owner {
+  display:block;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  color:#646b7e;
+  font-size:12px;
+  margin-top:4px
+}
+#board-owner:empty {
+  display:none
+}
+.header-actions {
   display:flex;
   align-items:center;
-  gap:8px
+  justify-content:flex-end;
+  gap:10px;
+  flex-wrap:wrap
+}
+#status {
+  color:#646b7e;
+  font-size:12px;
+  max-width:220px
+}
+#status:empty {
+  display:none
+}
+#board-search-toggle {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:10px;
+  border-color:transparent;
+  background:#f3f2fa;
+  color:var(--accent);
+  border-radius:12px
+}
+#board-search-toggle:hover {
+  background:#e5e0ff
+}
+/* The native popover handles outside clicks, Escape, and keyboard focus return. */
+#board-finder {
+  position:fixed;
+  inset:84px 20px auto auto;
+  margin:0;
+  /* Percentage width excludes the scrollbar so both mobile edges stay visible. */
+  width:min(380px,calc(100% - 24px));
+  max-height:calc(100dvh - 100px);
+  overflow:auto;
+  padding:16px;
+  border:1px solid #dedee9;
+  border-radius:16px;
+  background:white;
+  color:inherit;
+  box-shadow:0 12px 40px #17203726
+}
+#board-finder:popover-open {
+  display:grid;
+  gap:16px
+}
+.finder-heading {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px
+}
+.finder-heading h2 {
+  margin:0;
+  font-size:16px
+}
+.finder-heading button {
+  border:0;
+  font-size:22px;
+  padding:4px
+}
+#board-finder label {
+  display:grid;
+  gap:6px;
+  min-width:0;
+  font-size:12px;
+  font-weight:600
+}
+#board-search,#board-results {
+  width:100%;
+  min-width:0;
+  font-size:14px;
+  font-weight:400
+}
+#board-search-status:empty {
+  display:none
 }
 #view-only {
   font-weight:800;
@@ -163,8 +261,7 @@ header label {
   right:8px;
   top:8px
 }
-.board-menu summary {
-  list-style:none;
+.board-menu > button {
   width:44px;
   height:44px;
   text-align:center;
@@ -182,6 +279,20 @@ header label {
   padding:6px;
   display:grid;
   gap:4px
+}
+.board-actions {
+  border:1px solid #c8cad5;
+  border-radius:8px;
+  padding:8px;
+  box-shadow:0 6px 24px #17203733;
+  max-height:80dvh;
+}
+.board-actions:popover-open {
+  display:grid;
+  gap:4px;
+}
+.board-actions button {
+  text-align:left;
 }
 .workspace-bar {
   display:flex;
@@ -225,15 +336,26 @@ input,textarea {
 }
 #asset-grid {
   display:grid;
-  grid-template-columns:1fr 1fr;
+  grid-template-columns:repeat(2,minmax(0,1fr));
   gap:8px;
   margin:14px 0
 }
-#asset-grid button {
+.asset-tile {
+  display:grid;
+  align-content:start;
+  gap:4px
+}
+.asset-tile button {
   padding:5px;
   font-size:11px;
-  overflow:hidden;
+  overflow-wrap:anywhere;
   text-align:left
+}
+.asset-tile .asset-add {
+  text-align:center
+}
+#asset-grid > p {
+  grid-column:1 / -1
 }
 #asset-grid img {
   width:100%;
@@ -357,15 +479,42 @@ input,textarea {
   gap:6px;
   z-index:25
 }
-.canvas-tools details {
+.canvas-tools .action-disclosure {
   position:relative
 }
-#selection-tools {
-  position:absolute;
-  top:62px;
-  left:12px;
-  z-index:15;
+#add-object-actions {
+  /* Match the trigger width so the menu fits at either end of a wrapped row. */
+  width:100%;
+  min-width:0
+}
+#add-object-actions button {
+  padding-inline:6px
+}
+.disclosure-arrow {
+  display:inline-block
+}
+#add-object-toggle[aria-expanded=true] .disclosure-arrow {
+  transform:rotate(90deg)
+}
+.canvas-overlays {
+  /* Follow a wrapped toolbar without moving the canvas when controls appear. */
+  position:relative;
+  z-index:20;
+  height:0;
   display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:4px;
+  padding-inline:12px;
+  pointer-events:none
+}
+.canvas-overlays > * {
+  flex-shrink:0;
+  pointer-events:auto
+}
+#selection-tools {
+  display:flex;
+  flex-wrap:wrap;
   gap:5px;
   align-items:center;
   background:#fffef8;
@@ -380,10 +529,7 @@ input,textarea {
   padding:0 8px
 }
 #hint,#sampling {
-  position:absolute;
-  z-index:20;
-  top:105px;
-  left:16px;
+  margin:0;
   padding:8px;
   background:white;
   box-shadow:0 3px 12px #0002
@@ -410,6 +556,21 @@ input,textarea {
   background:#5347d422;
   pointer-events:none
 }
+.snap-guide {
+  position:absolute;
+  pointer-events:none;
+  border:0 solid #a03fa4;
+}
+#snap-x {
+  top:0;
+  bottom:0;
+  border-left-width:1px;
+}
+#snap-y {
+  left:0;
+  right:0;
+  border-top-width:1px;
+}
 .navigation {
   position:absolute;
   right:16px;
@@ -421,6 +582,19 @@ input,textarea {
   padding:5px;
   border-radius:9px;
   z-index:15
+}
+#board-map {
+  position:absolute;
+  bottom:76px;
+  right:16px;
+  padding:0;
+  overflow:hidden;
+  z-index:15;
+}
+#map-image {
+  display:block;
+  width:144px;
+  height:80px;
 }
 #zoom {
   min-width:46px;
@@ -501,11 +675,18 @@ dialog label {
 header h1 {
   font-size:15px
 }
-header label {
+.board-heading {
+  padding-left:10px
+}
+.header-actions {
+  gap:6px;
   max-width:45%
 }
-header select {
-  max-width:150px
+#view-only {
+  font-size:11px
+}
+#board-finder {
+  right:12px
 }
 .workspace-bar {
   padding:6px;
@@ -543,23 +724,4 @@ header select {
   right:8px
 }
 
-}
-
-
-/* Keep the board chooser usable with long names and narrow viewports. */
-header label {
-  display:flex;
-  flex-direction:column;
-  gap:4px;
-  min-width:0;
-  max-width:100%
-}
-#board-results {
-  max-width:min(32rem,85vw)
-}
-#board-search {
-  min-height:44px;
-  padding:10px;
-  border:1px solid #c8cad5;
-  border-radius:7px
 }

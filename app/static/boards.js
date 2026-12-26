@@ -16,6 +16,30 @@ const action = (text, fn, className) => {
   n.addEventListener('click', fn);
   return n;
 };
+// Some imports retain a storage name. Keep the recorded filename in the
+// preview and search, and omit the UUID suffix from compact image labels.
+const imageLabel = asset => asset.original_filename.replace(
+  /-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}(?=\.[^.]+$)/i, ''
+);
+const imageLabels = assets => {
+  const labels = new Map();
+  const counts = new Map();
+  for (const asset of assets) {
+    const label = imageLabel(asset);
+    labels.set(asset.key, label);
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  // Use the recorded names when shortening would make distinct images look alike.
+  for (const asset of assets) {
+    if (counts.get(labels.get(asset.key)) > 1) labels.set(asset.key, asset.original_filename);
+  }
+  return labels;
+};
+const setActionMenu = (menu, open, restoreFocus = false) => {
+  menu.firstElementChild.setAttribute('aria-expanded', String(open));
+  if (restoreFocus) menu.firstElementChild.focus();
+  menu.lastElementChild.hidden = !open;
+};
 const uid = () => window.crypto?.randomUUID?.() || `o-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 class BoardWorkspace {
@@ -33,6 +57,7 @@ class BoardWorkspace {
     this.saving = false;
     this.timer = null;
     this.tool = 'select';
+    this.snapEnabled = true;
     this.space = false;
     this.readOnly = matchMedia('(max-width: 899px)').matches;
     this.uploads = [];
@@ -177,6 +202,7 @@ class BoardWorkspace {
         board: this.board,
         snapshot: { revision: draft.revision, payload: this.payload(payload) },
       };
+      if (draft.capture === true) this.pendingDraft.snapshot.capture = true;
       $('draft-dialog').showModal();
     } catch {
       this.draftWarning('The browser could not read the local draft for this board.');
@@ -209,7 +235,7 @@ class BoardWorkspace {
       this.showRecovery();
     } else {
       this.status('Draft restored — unsaved changes');
-      if (!this.readOnly) this.schedule();
+      if (!this.readOnly || draft.capture) this.schedule();
     }
   }
 
@@ -273,6 +299,7 @@ class BoardWorkspace {
     this.selected.clear();
     this.asset = null;
     this.uploads = [];
+    if (!$('add-object-actions').hidden) setActionMenu($('add-object'), false);
     $('workspace').hidden = true;
     $('list').hidden = false;
     this.boards = [];
@@ -282,7 +309,7 @@ class BoardWorkspace {
     $('item-back').href = this.itemId ? `/?item=${encodeURIComponent(this.itemId)}` : '/';
     if (!this.itemId) {
       this.status('');
-      this.notice('Choose a visual board above, or open an item’s Focused Editor in IdeaDock to create one.');
+      this.notice(this.readOnly ? 'Choose a visual board above.' : 'Choose a visual board above, or open an item’s Focused Editor in IdeaDock to create one.');
       return;
     }
     this.status('Loading…');
@@ -306,11 +333,13 @@ class BoardWorkspace {
 
   status(text) {
     $('status').textContent = text;
-    $('retry').hidden = !(text.startsWith("Couldn't save"));
+    $('retry').hidden = !(text.startsWith("Couldn't save") && (!this.readOnly || this.draftSnapshot?.capture));
     $('recovery').hidden = !this.saveState?.conflict;
+    $('quick-capture').disabled = !!(this.saveState?.dirty || this.capturing);
   }
 
   async canLeave() {
+    if (this.capturing) return false;
     return !(this.saveState?.dirty || this.uploads.some(u => u.state === 'uploading'))
       || await this.askConfirm(
         'Unsaved changes or uploads are still here. Leave this board anyway?',
@@ -321,7 +350,7 @@ class BoardWorkspace {
   renderList() {
     $('boards').replaceChildren();
     $('switcher').replaceChildren();
-    if (!this.boards.length && this.itemId) $('boards').append(el('p', 'No boards created for this item. Choose Create board, then upload images inside it.'));
+    if (!this.boards.length && this.itemId) $('boards').append(el('p', 'No visual boards for this item yet.'));
     this.boards.forEach(board => {
       const option = el('option', board.name);
       option.value = board.id;
@@ -350,15 +379,23 @@ class BoardWorkspace {
       }
       open.append(preview, el('h2', board.name), el('p', `${board.objects.length} objects · ${new Date(board.updated_at).toLocaleDateString()}`));
       card.append(open);
-      const menu = el('details', undefined, 'board-menu edit'), summary = el('summary', '•••');
-      summary.setAttribute('aria-label', `Manage ${board.name}`);
-      summary.dataset.tip = `Manage ${board.name}`;
+      const menu = el('div', undefined, 'board-menu action-disclosure edit');
       const choices = el('div', undefined, 'popover');
-      for (const verb of ['Rename', 'Duplicate', 'Delete']) choices.append(action(verb, () => {
-        menu.open = false;
-        this.manage(board, verb);
-      }));
-      menu.append(summary, choices);
+      choices.id = `board-actions-${board.id}`;
+      choices.hidden = true;
+      const toggle = action('•••', () => setActionMenu(menu, choices.hidden));
+      toggle.setAttribute('aria-label', `Manage ${board.name}`);
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-controls', choices.id);
+      toggle.title = `Manage ${board.name}`;
+      for (const verb of ['Rename', 'Duplicate', 'Delete']) {
+        const choice = action(verb, () => {
+          setActionMenu(menu, false, true);
+          this.manage(board, verb);
+        });
+        choices.append(choice);
+      }
+      menu.append(toggle, choices);
       card.append(menu);
       $('boards').append(card);
     });
@@ -401,6 +438,16 @@ class BoardWorkspace {
           name: name.trim()
         })
       });
+      if (window.BroadcastChannel) {
+        try {
+          // Notify other tabs only after the server has confirmed creation.
+          const channel = new window.BroadcastChannel('ideadock:board-created');
+          channel.postMessage(board.item_id);
+          channel.close();
+        } catch {
+          // Notification is optional. Other tabs refresh on focus or visibility as well.
+        }
+      }
       this.boards.push(board);
       this.renderList();
       this.accept(board);
@@ -447,6 +494,7 @@ class BoardWorkspace {
   }
 
   accept(board) {
+    if ($('capture-dialog').open) $('capture-dialog').close();
     this.board = board;
     this.saveState = new C.SaveState(board.revision);
     this.draftSnapshot = null;
@@ -458,6 +506,9 @@ class BoardWorkspace {
     this.sampling = false;
     this.space = false;
     this.gesture = null;
+    this.showSnapGuides();
+    $('object-search').value = '';
+    if (!$('add-object-actions').hidden) setActionMenu($('add-object'), false);
     $('list').hidden = true;
     $('workspace').hidden = false;
     $('switcher').value = board.id;
@@ -475,9 +526,12 @@ class BoardWorkspace {
   }
 
   mode() {
-    const viewOnlyNotice = 'View only. Use a larger screen to edit. Pan and zoom to inspect this board.';
+    const viewOnlyNotice = 'Use Quick capture on an open board to add a photo or note.';
     document.body.classList.toggle('view-only', this.readOnly);
     $('view-only').hidden = !this.readOnly;
+    $('quick-capture').hidden = !this.readOnly;
+    $('keep-copy').hidden = this.readOnly && !this.draftSnapshot?.capture;
+    this.status($('status').textContent);
     $('new-board').disabled = !this.itemId || this.readOnly;
     if (this.readOnly) {
       // Browsing uses a temporary camera. Shrinking the window must not save
@@ -488,11 +542,13 @@ class BoardWorkspace {
       if ($('confirm-dialog').open) $('confirm-cancel').click();
       this.sampling = false;
       this.gesture = null;
+      this.showSnapGuides();
       $('deck').hidden = true;
       $('editor').close();
       this.notice(viewOnlyNotice);
       if (this.board) this.fit(false);
     } else if (this.board && this.editView) {
+      if ($('capture-dialog').open && !this.capturing) $('capture-dialog').close();
       this.board.view = this.editView;
       this.editView = null;
       this.view();
@@ -506,10 +562,16 @@ class BoardWorkspace {
     this.tools();
   }
 
-  mark() {
+  mark(capture = false) {
     this.saveState.edit();
     // Capture completed edits immediately, before the autosave delay or any reload.
     this.draftSnapshot = { revision: this.saveState.revision, payload: this.payload() };
+    if (capture) {
+      this.draftSnapshot.capture = true;
+      // Browsing on a phone uses a temporary view. A capture saves objects only
+      // against the previous desktop camera, even if the phone has panned.
+      this.draftSnapshot.payload.view = C.clone(this.editView || this.board.view);
+    }
     this.storeDraft(this.draftSnapshot);
     this.status('Unsaved changes');
     this.schedule();
@@ -530,7 +592,8 @@ class BoardWorkspace {
   }
 
   async save() {
-    if (!this.board || this.readOnly || !this.saveState?.dirty || this.saveState.conflict || this.saving) return;
+    if (!this.board || (this.readOnly && !this.draftSnapshot?.capture)
+      || !this.saveState?.dirty || this.saveState.conflict || this.saving) return;
     // Capture identity and generation: late responses from a previous board
     // must never overwrite the current workspace or acknowledge newer edits.
     const board = this.board, state = this.saveState, generation = state.generation;
@@ -588,13 +651,15 @@ class BoardWorkspace {
     if (!this.saveState?.conflict) return;
     $('comparison').hidden = true;
     $('replace').hidden = true;
+    $('keep-copy').hidden = this.readOnly && !this.draftSnapshot?.capture;
     $('recovery-error').textContent = '';
     if (!$('conflict').open) $('conflict').showModal();
-    $(this.readOnly ? 'open-latest' : 'keep-copy').focus();
+    $($('keep-copy').hidden ? 'open-latest' : 'keep-copy').focus();
   }
 
   async recover(choice) {
-    if (!this.saveState?.conflict || (this.readOnly && !['latest', 'compare'].includes(choice))) return;
+    const canCopyCapture = choice === 'copy' && this.draftSnapshot?.capture;
+    if (!this.saveState?.conflict || (this.readOnly && !canCopyCapture && !['latest', 'compare'].includes(choice))) return;
     const local = this.board, generation = this.saveState.generation, wasOpen = $('conflict').open;
     const draftKey = this.draftKey(local.id);
     // A recovery request may finish after its dialog was dismissed. Preserve
@@ -603,10 +668,10 @@ class BoardWorkspace {
     try {
       if (choice === 'copy') {
         const name = await this.askName('Name for your local board copy', `${local.name} copy`);
-        if (!name?.trim() || this.readOnly) return;
+        if (!name?.trim() || (this.readOnly && !canCopyCapture) || !stillCurrent()) return;
         const copied = await this.api(this.path(`/boards/${local.id}/copy`), {
           method: 'POST', body: JSON.stringify({
-            ...this.payload(), name: name.trim()
+            ...(canCopyCapture ? this.draftSnapshot.payload : this.payload()), name: name.trim()
           })
         });
         if (!stillCurrent()) {
@@ -684,7 +749,7 @@ class BoardWorkspace {
     section.append(el('h3', title), el('p', board.name));
     const preview = el('div', undefined, 'compare-preview'), view = C.fit(board.objects, 250, 160);
     board.objects.forEach(o => {
-      const n = this.objectNode(o, board.assets, false);
+      const n = this.objectNode(o, board.assets);
       n.style.transformOrigin = '0 0';
       n.style.left = `${o.x * view.zoom + view.x}px`;
       n.style.top = `${o.y * view.zoom + view.y}px`;
@@ -704,20 +769,32 @@ class BoardWorkspace {
   }
 
   renderDeck() {
-    const focusedAsset = document.activeElement?.closest('[data-asset-key]')?.dataset.assetKey;
+    const focusedAsset = document.activeElement?.dataset.assetKey;
+    const focusedAdd = document.activeElement?.classList.contains('asset-add');
     const scroll = $('deck').scrollTop, query = $('search').value.toLowerCase();
-    $('asset-grid').replaceChildren();
-    this.assets.filter(a => `${a.original_filename} ${a.caption || ''} ${a.source_name}`.toLowerCase().includes(query)).forEach(a => {
+    const grid = $('asset-grid');
+    const labels = imageLabels(this.assets);
+    const matches = this.assets.filter(a =>
+      [a.original_filename, imageLabel(a), a.caption || '', a.source_name].join(' ').toLowerCase().includes(query)
+    );
+    // Reconcile the preview after filtering or replacing the owner's library.
+    const preview = matches.find(a => a.key === this.asset?.key) || null;
+    this.asset = preview;
+    grid.replaceChildren();
+    matches.forEach(a => {
+      const tile = el('div', undefined, 'asset-tile');
+      const label = labels.get(a.key);
       const button = action('', () => {
         this.asset = a;
         this.renderDeck();
       });
-      button.setAttribute('aria-pressed', String(a.key === this.asset?.key));
+      button.setAttribute('aria-pressed', String(a.key === preview?.key));
       button.dataset.assetKey = a.key;
+      if (label !== a.original_filename) button.title = a.original_filename;
       const img = el('img');
       img.src = a.file_url;
-      img.alt = a.caption || a.original_filename;
-      button.append(img, el('span', a.source_name));
+      img.alt = '';
+      button.append(img, el('span', label));
       button.draggable = !this.readOnly;
       button.addEventListener('dragstart', event => {
         if (this.readOnly) {
@@ -726,22 +803,33 @@ class BoardWorkspace {
         }
         event.dataTransfer.setData('application/x-ideadock-asset', a.key);
       });
-      $('asset-grid').append(button);
+      // The preview and placement controls are siblings so both work by keyboard.
+      const add = action('Add', () => this.place(a.key), 'asset-add edit');
+      add.setAttribute('aria-label', `Add ${label} to board`);
+      add.dataset.assetKey = a.key;
+      tile.append(button, add);
+      grid.append(tile);
     });
-    if (!this.assets.length) $('asset-grid').append(el('p', 'No item images yet. Upload an image, drop one on the canvas, or paste from your clipboard.'));
+    if (!this.assets.length) grid.append(el('p', 'No item images yet. Upload an image, drop one on the canvas, or paste from your clipboard.'));
+    else if (!grid.childElementCount) grid.append(el('p', 'No images match your search.'));
     $('asset-preview').replaceChildren();
-    if (this.asset) {
+    if (preview) {
       const img = el('img');
-      img.src = this.asset.file_url;
-      img.alt = this.asset.caption || this.asset.original_filename;
+      img.src = preview.file_url;
+      img.alt = preview.caption || preview.original_filename;
       $('asset-preview').append(
         img,
-        el('p', this.asset.caption || this.asset.original_filename),
-        el('p', this.asset.source_name),
-        action('Add to board', () => this.place(this.asset), 'primary edit')
+        el('p', preview.original_filename)
       );
+      if (preview.caption) $('asset-preview').append(el('p', preview.caption));
+      $('asset-preview').append(el('p', preview.source_name),
+        action('Add to board', () => {
+          if (this.asset === preview) this.place(preview.key);
+        }, 'primary edit'));
     }
-    if (focusedAsset) [...$('asset-grid').children].find(n => n.dataset.assetKey === focusedAsset)?.focus({
+    if (focusedAsset) [...grid.querySelectorAll('[data-asset-key]')].find(n =>
+      n.dataset.assetKey === focusedAsset && n.classList.contains('asset-add') === focusedAdd
+    )?.focus({
       preventScroll: true
     });
     $('deck').scrollTop = scroll;
@@ -752,22 +840,14 @@ class BoardWorkspace {
     return C.point(r.width / 2, r.height / 2, this.board.view);
   }
 
-  async place(asset, position = null) {
+  async place(key, position = null) {
     if (!this.editable()) return;
+    const asset = this.assets.find(a => a.key === key);
+    if (!asset) return;
     const board = this.board, p = position || this.center();
-    const img = new Image();
-    try {
-      img.src = asset.file_url;
-      await img.decode();
-    } catch {
-      /* Missing images keep a useful placement and can recover on reload. */
-    }
-    if (!this.editable() || this.board !== board) return;
-    const ratio = img.naturalWidth && img.naturalHeight ? img.naturalHeight / img.naturalWidth : .75;
-    const width = Math.min(280, 400 / ratio), height = width * ratio;
-    const object = {
-      id: uid(), type: 'image', asset_key: asset.key, x: p.x - width / 2, y: p.y - height / 2, width, height
-    };
+    const object = await this.imagePlacement(asset, p);
+    // The image may finish decoding after a board or library change.
+    if (!this.editable() || this.board !== board || !this.assets.some(a => a.key === key)) return;
     if (!board.assets.some(a => a.key === asset.key)) board.assets.push(asset);
     this.change(() => {
       board.objects.push(object);
@@ -775,20 +855,95 @@ class BoardWorkspace {
     });
   }
 
-  objectNode(o, assets = this.board.assets, interactive = true) {
-    const n = el('div', undefined, `object ${o.type}${this.selected.has(o.id) && interactive ? ' selected' : ''}`);
+  async imagePlacement(asset, center) {
+    const img = new Image();
+    try {
+      img.src = asset.file_url;
+      await img.decode();
+    } catch {
+      /* Missing images keep a useful placement and can recover on reload. */
+    }
+    const ratio = img.naturalWidth && img.naturalHeight ? img.naturalHeight / img.naturalWidth : .75;
+    const width = Math.min(280, 400 / ratio), height = width * ratio;
+    return {
+      id: uid(), type: 'image', asset_key: asset.key, x: center.x - width / 2, y: center.y - height / 2, width, height
+    };
+  }
+
+  async capture(file, text) {
+    if (!this.readOnly || !this.board || this.saveState.dirty || this.capturing) return;
+    if (!file && !text) {
+      $('capture-status').textContent = 'Choose a photo or write a note.';
+      return;
+    }
+    const board = this.board, loadVersion = this.loadVersion;
+    const uploadPath = this.path('/board-assets');
+    this.capturing = true;
+    $('capture-submit').disabled = true;
+    $('capture-cancel').disabled = true;
+    $('capture-status').textContent = file ? 'Uploading photo…' : '';
+    try {
+      const box = C.bounds(board.objects);
+      const x = box?.x ?? 0;
+      let y = box ? box.bottom + 24 : 0;
+      const additions = [];
+      let asset;
+      if (file) {
+        const body = new FormData();
+        body.append('file', file);
+        asset = await this.api(uploadPath, { method: 'POST', body });
+        const image = await this.imagePlacement(asset, { x: 0, y: 0 });
+        additions.push({ ...image, x, y });
+        y += image.height + 16;
+      }
+      // A late upload belongs to its original item and can never place into a
+      // different board, even when a navigation was already in flight.
+      if (this.board !== board || this.loadVersion !== loadVersion) return;
+      if (text) additions.push({ id: uid(), type: 'text', text, x, y, width: 280, height: 320 });
+      if (asset) {
+        this.assets.push(asset);
+        board.assets.push(asset);
+        this.renderDeck();
+      }
+      this.history.push(board.objects);
+      board.objects.push(...additions);
+      this.selected = new Set(additions.map(object => object.id));
+      this.mark(true);
+      $('capture-dialog').close();
+      // Reveal the new content even when it was appended to a large board. The
+      // draft already holds the desktop view and Fit board still shows everything.
+      if (this.readOnly) {
+        const { width, height } = $('canvas').getBoundingClientRect();
+        board.view = C.fit(additions, width, height);
+      }
+      this.render();
+    } catch (error) {
+      $('capture-status').textContent = error.message || 'Could not add this capture.';
+    } finally {
+      this.capturing = false;
+      $('capture-submit').disabled = false;
+      $('capture-cancel').disabled = false;
+      this.status($('status').textContent);
+    }
+  }
+
+  objectNode(o, assets, labels = null) {
+    const asset = o.type === 'image' ? assets.find(a => a.key === o.asset_key) : null;
+    const n = el('div', undefined, `object ${o.type}${labels && this.selected.has(o.id) ? ' selected' : ''}`);
     n.dataset.id = o.id;
     Object.assign(n.style, {
       left: `${o.x}px`, top: `${o.y}px`, width: `${o.width}px`, height: `${o.height}px`
     });
-    if (interactive) {
+    if (labels) {
       n.tabIndex = 0;
       n.setAttribute('role', 'button');
       n.setAttribute('aria-pressed', String(this.selected.has(o.id)));
-      n.setAttribute('aria-label', `${o.type}: ${o.text || o.color || assets.find(a => a.key === o.asset_key)?.original_filename || 'Missing image'}`);
+      const label = asset && labels.get(asset.key);
+      n.setAttribute('aria-label', `${o.type}: ${o.text || o.color || label || 'Missing image'}`);
+      if (asset && label !== asset.original_filename) n.title = asset.original_filename;
     }
     if (o.type === 'image') {
-      const asset = assets.find(a => a.key === o.asset_key), img = el('img');
+      const img = el('img');
       img.alt = asset?.caption || asset?.original_filename || 'Missing source image';
       const missing = () => {
         img.remove();
@@ -810,9 +965,10 @@ class BoardWorkspace {
   render() {
     if (!this.board) return;
     const activeId = document.activeElement?.closest('.object')?.dataset.id, handleActive = document.activeElement?.classList.contains('resize');
+    const labels = imageLabels(this.board.assets);
     $('world').replaceChildren();
     this.board.objects.forEach(o => {
-      const n = this.objectNode(o);
+      const n = this.objectNode(o, this.board.assets, labels);
       if (!this.readOnly && this.selected.size === 1 && this.selected.has(o.id)) {
         const handle = action('↘', () => {}, 'resize');
         handle.setAttribute('aria-label', 'Resize proportionally with arrow keys or drag');
@@ -838,10 +994,15 @@ class BoardWorkspace {
     $('empty').hidden = !!this.board.objects.length;
     $('selection-tools').hidden = !this.selected.size;
     $('selection-count').textContent = `${this.selected.size} selected`;
+    $('arrange').hidden = this.selected.size < 2;
+    if (this.selected.size < 2) $('arrange-actions').hidePopover?.();
+    for (const button of $('arrange-actions').querySelectorAll('[data-arrange$="-space"]')) {
+      button.disabled = this.selected.size < 3;
+    }
     $('edit-object').disabled = this.selected.size !== 1 || this.board.objects.find(o => this.selected.has(o.id))?.type === 'image';
     $('undo').disabled = !this.history.past.length;
     $('redo').disabled = !this.history.future.length;
-    this.renderDetails();
+    this.renderDetails(labels);
     if (activeId) {
       const n = [...$('world').children].find(n => n.dataset.id === activeId);
       (handleActive ? n?.querySelector('.resize') : n)?.focus({
@@ -850,15 +1011,21 @@ class BoardWorkspace {
     }
   }
 
-  renderDetails() {
+  renderDetails(labels) {
     $('object-list').replaceChildren();
     if (!this.board) return;
+    const query = ($('object-search').value || '').trim().toLowerCase();
+    let matches = 0;
     this.board.objects.forEach(o => {
       const asset = this.board.assets.find(a => a.key === o.asset_key);
-      const b = action(`${o.type}: ${o.text || o.color || asset?.original_filename || 'Unavailable image'}`, () => {
-        this.selected = new Set([o.id]);
-        this.render();
-      });
+      const name = o.type === 'image'
+        ? (asset ? labels.get(asset.key) : 'Unavailable image')
+        : `${o.type}: ${o.text || o.color}`;
+      const searchable = [name, asset?.original_filename, asset?.caption].join(' ').toLowerCase();
+      if (!searchable.includes(query)) return;
+      matches++;
+      const b = action(name, () => this.revealObject(o.id));
+      if (asset && b.textContent !== asset.original_filename) b.title = asset.original_filename;
       b.setAttribute('aria-pressed', String(this.selected.has(o.id)));
       $('object-list').append(b);
       if (this.selected.has(o.id)) {
@@ -868,6 +1035,7 @@ class BoardWorkspace {
         ));
       }
     });
+    if (!matches) $('object-list').append(el('p', query ? 'No matching objects.' : 'No objects on this board.'));
   }
 
   view() {
@@ -876,6 +1044,83 @@ class BoardWorkspace {
     $('world').style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`;
     $('zoom').textContent = `${Math.round(v.zoom * 100)}%`;
     $('world').querySelectorAll('.resize').forEach(h => h.style.transform = `scale(${1 / v.zoom})`);
+    this.renderMap();
+  }
+
+  revealObject(id) {
+    const object = this.board?.objects.find(o => o.id === id);
+    if (!object) return;
+    this.centerView(object.x + object.width / 2, object.y + object.height / 2);
+    this.selected = new Set([id]);
+    this.render();
+    if (this.readOnly) this.showDetails(false);
+    const node = [...$('world').children].find(n => n.dataset.id === id);
+    node?.focus({ preventScroll: true });
+  }
+
+  showDetails(open) {
+    $('details').hidden = !open;
+    $('objects-toggle').setAttribute('aria-expanded', String(open));
+    if (open) $('object-search').focus();
+  }
+
+  centerView(x, y) {
+    const { width, height } = $('canvas').getBoundingClientRect();
+    const zoom = this.board.view.zoom;
+    this.board.view = { x: width / 2 - x * zoom, y: height / 2 - y * zoom, zoom };
+    this.view();
+    if (!this.readOnly) this.mark();
+  }
+
+  renderMap() {
+    if (!this.board || $('board-map').hidden) return;
+    const canvas = $('map-image');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const map = C.mapView(this.board.objects, canvas.width, canvas.height);
+    this.mapView = map;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    $('board-map').disabled = !map;
+    if (!map) return;
+    for (const o of this.board.objects) {
+      ctx.fillStyle = o.type === 'swatch' ? o.color : this.selected.has(o.id) ? '#5347d4' : '#8893a5';
+      ctx.fillRect(o.x * map.zoom + map.x, o.y * map.zoom + map.y,
+        Math.max(2, o.width * map.zoom), Math.max(2, o.height * map.zoom));
+    }
+    // Transform the main viewport into minimap pixels using the same world coordinates.
+    const { width, height } = $('canvas').getBoundingClientRect();
+    const view = this.board.view, corner = C.point(0, 0, view), ratio = map.zoom / view.zoom;
+    ctx.strokeStyle = '#5347d4';
+    ctx.lineWidth = 3;
+    const left = corner.x * map.zoom + map.x, top = corner.y * map.zoom + map.y;
+    // Clip the camera outline inside the minimap so it stays visible when zoomed out.
+    const x1 = Math.max(2, left), y1 = Math.max(2, top);
+    const x2 = Math.min(canvas.width - 2, left + width * ratio), y2 = Math.min(canvas.height - 2, top + height * ratio);
+    if (x2 >= x1 && y2 >= y1) ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  }
+
+  jumpOnMap(event) {
+    if (!this.mapView) return;
+    if (event.detail === 0) {
+      this.fit();
+      return;
+    }
+    const canvas = $('map-image'), rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    const y = (event.clientY - rect.top) * canvas.height / rect.height;
+    const point = C.point(x, y, this.mapView);
+    this.centerView(point.x, point.y);
+  }
+
+  panFromMap(event) {
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const direction = arrows[event.key];
+    if (!this.mapView || !Array.isArray(direction)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { width, height } = $('canvas').getBoundingClientRect();
+    const center = this.center(), zoom = this.board.view.zoom;
+    this.centerView(center.x + direction[0] * width / (4 * zoom), center.y + direction[1] * height / (4 * zoom));
   }
 
   tools() {
@@ -932,6 +1177,56 @@ class BoardWorkspace {
     });
   }
 
+  arrange(command) {
+    if (!this.editable() || this.selected.size < 2) return;
+    const selected = this.board.objects.filter(o => this.selected.has(o.id));
+    const arranged = C.arrange(selected, command);
+    if (!arranged.some((o, i) => o.x !== selected[i].x || o.y !== selected[i].y)) return;
+    const changes = new Map(arranged.map(o => [o.id, o]));
+    this.change(() => {
+      this.board.objects = this.board.objects.map(o => changes.get(o.id) || o);
+    });
+  }
+
+  showSnapGuides(x = null, y = null) {
+    const view = this.board?.view;
+    $('snap-x').hidden = x === null;
+    $('snap-y').hidden = y === null;
+    if (x !== null) $('snap-x').style.left = `${x * view.zoom + view.x}px`;
+    if (y !== null) $('snap-y').style.top = `${y * view.zoom + view.y}px`;
+  }
+
+  async exportBoard(format) {
+    if (!this.board || this.exporting) return;
+    const current = this.board;
+    this.exporting = true;
+    $('export').disabled = true;
+    $('export').textContent = 'Exporting…';
+    $('export-actions').hidePopover();
+    try {
+      // Freeze the composition now so edits or navigation during image decoding
+      // cannot mix objects and assets from different snapshots.
+      const { blob, missing } = await window.BoardExport.create(C.clone(current), format);
+      const url = URL.createObjectURL(blob);
+      const link = el('a');
+      link.href = url;
+      link.download = `${current.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim() || 'Board'}.${format}`;
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // Give mobile download handlers time to read the generated object URL.
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      if (this.board === current && missing) this.notice('Export ready. Unavailable images were included as placeholders.');
+    } catch (error) {
+      if (this.board === current) this.notice(error.message || 'Could not export this board.');
+    } finally {
+      this.exporting = false;
+      $('export').disabled = false;
+      $('export').textContent = 'Export';
+    }
+  }
+
   undo(redo = false) {
     if (!this.editable()) return;
     this.board.objects = redo ? this.history.redo(this.board.objects) : this.history.undo(this.board.objects);
@@ -945,9 +1240,8 @@ class BoardWorkspace {
     this.editing = type ? null : this.board.objects.find(o => this.selected.has(o.id));
     this.editType = type || this.editing?.type;
     if (!['text', 'swatch'].includes(this.editType)) return;
-    $('canvas-shell').querySelectorAll('details').forEach(menu => {
-      menu.open = false;
-    });
+    const menu = $('add-object');
+    if (!$('add-object-actions').hidden) setActionMenu(menu, false, true);
     $('editor-title').textContent = this.editType === 'text' ? 'Text label' : 'Color swatch';
     $('text-field').hidden = this.editType !== 'text';
     $('color-field').hidden = this.editType !== 'swatch';
@@ -1140,14 +1434,23 @@ class BoardWorkspace {
       ));
       this.render();
     } else {
+      const zoom = this.board.view.zoom;
+      let move = { dx: dx / zoom, dy: dy / zoom, x: null, y: null };
+      if (g.kind === 'move' && this.snapEnabled && !event.altKey) {
+        const moving = g.objects.filter(o => this.selected.has(o.id));
+        const stationary = g.objects.filter(o => !this.selected.has(o.id));
+        // Keep the snap distance constant on screen at every zoom level.
+        move = C.snapMove(moving, stationary, move.dx, move.dy, 6 / zoom);
+      }
+      this.showSnapGuides(move.x, move.y);
       this.board.objects = g.objects.map(o =>
         g.kind === 'resize' && o.id === g.id
-          ? C.resize(o, dx / this.board.view.zoom)
+          ? C.resize(o, move.dx)
           : g.kind === 'move' && this.selected.has(o.id)
             ? {
               ...o,
-              x: o.x + dx / this.board.view.zoom,
-              y: o.y + dy / this.board.view.zoom
+              x: o.x + move.dx,
+              y: o.y + move.dy
             }
             : o
       );
@@ -1205,21 +1508,44 @@ class BoardWorkspace {
     if (!g) return;
     this.gesture = null;
     $('marquee').hidden = true;
+    this.showSnapGuides();
     if (g.moved && !this.readOnly && g.kind !== 'marquee') {
-      if (g.objects) this.history.push(g.objects);
+      if (g.objects) {
+        // A snapped drag can land exactly where it started. Leave undo and the
+        // saved revision alone unless the resulting geometry really changed.
+        const moved = this.board.objects.some((o, i) => {
+          const previous = g.objects[i];
+          return o.x !== previous.x || o.y !== previous.y || o.width !== previous.width || o.height !== previous.height;
+        });
+        if (!moved) return;
+        this.history.push(g.objects);
+      }
       this.mark();
       this.render();
     }
   }
 
   key(event) {
+    const disclosure = event.target.closest('.action-disclosure');
+    if (disclosure) {
+      // Keep workspace shortcuts out of the menu and return focus on dismissal.
+      if (event.key === 'Escape' && !disclosure.lastElementChild.hidden) {
+        event.preventDefault();
+        setActionMenu(disclosure, false, true);
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       this.sampling = false;
       this.space = false;
       this.tools();
       return;
     }
-    if (C.typing(event.target) || $('draft-dialog').open || $('conflict').open || $('editor').open || $('confirm-dialog').open || $('name-dialog').open || !this.board) return;
+    // Native controls in search, menus and dialogs must not trigger canvas edits.
+    if (event.target.closest('#board-finder') || event.target.closest('.board-actions')
+      || C.typing(event.target) || $('draft-dialog').open || $('conflict').open
+      || $('editor').open || $('confirm-dialog').open || $('name-dialog').open
+      || $('capture-dialog').open || !this.board) return;
     if (event.code === 'Space' && (
       event.target === $('canvas')
       || event.target === document.body
@@ -1242,7 +1568,8 @@ class BoardWorkspace {
       this.undo(event.shiftKey);
       return;
     }
-    if (!this.selected.size) return;
+    // After Add, focus stays in the library so users can add another image.
+    if (!this.selected.size || event.target.closest('#deck')) return;
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       this.remove();
@@ -1302,7 +1629,7 @@ class BoardWorkspace {
         if (!this.assets.some(a => a.key === asset.key)) this.assets.push(asset);
         this.renderDeck();
       }
-      if (record.position && this.board === record.board) await this.place(asset, record.position);
+      if (record.position && this.board === record.board) await this.place(asset.key, record.position);
     } catch (error) {
       record.state = 'error';
       record.error = error.message;
@@ -1346,9 +1673,12 @@ class BoardWorkspace {
     $('draft-dialog').addEventListener('cancel', event => event.preventDefault());
     $('board-search').addEventListener('input', () => this.loadCatalog());
     bind('board-search-retry', () => this.loadCatalog());
-    $('board-results').addEventListener('change', () => {
+    $('board-results').addEventListener('change', async () => {
       const board = this.catalog.find(board => String(board.id) === $('board-results').value);
-      if (board) this.open(board.id, board.item_id);
+      if (!board) return;
+      await this.open(board.id, board.item_id);
+      // Failed or cancelled navigation keeps search available for another choice.
+      if (this.board?.id === board.id && String(this.itemId) === String(board.item_id)) $('board-finder').hidePopover?.();
     });
     $('switcher').addEventListener('change', () => this.open($('switcher').value));
     bind('back', async () => {
@@ -1360,11 +1690,39 @@ class BoardWorkspace {
       $('deck').hidden = !$('deck').hidden;
       $('deck-toggle').setAttribute('aria-expanded', String(!$('deck').hidden));
     });
-    bind('objects-toggle', () => {
-      $('details').hidden = !$('details').hidden;
+    bind('add-image', () => {
+      if (!this.editable()) return;
+      $('deck').hidden = false;
+      $('deck-toggle').setAttribute('aria-expanded', 'true');
+      $(this.assets.length ? 'search' : 'upload').focus();
+    });
+    bind('add-object-toggle', () => setActionMenu($('add-object'), $('add-object-actions').hidden));
+    bind('objects-toggle', () => this.showDetails($('details').hidden));
+    $('object-search').addEventListener('input', () => this.renderDetails(imageLabels(this.board.assets)));
+    $('object-search').addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      $('object-list').querySelector('button')?.click();
+    });
+    bind('export-png', () => this.exportBoard('png'));
+    bind('export-pdf', () => this.exportBoard('pdf'));
+    bind('quick-capture', () => {
+      if (!this.readOnly || !this.board || this.saveState.dirty) return;
+      $('capture-form').reset();
+      $('capture-status').textContent = '';
+      $('capture-dialog').showModal();
+    });
+    bind('capture-cancel', () => $('capture-dialog').close());
+    $('capture-dialog').addEventListener('cancel', event => {
+      if (this.capturing) event.preventDefault();
+    });
+    $('capture-form').addEventListener('submit', event => {
+      event.preventDefault();
+      this.capture($('capture-photo').files[0], $('capture-note').value.trim());
     });
     bind('details-close', () => {
-      $('details').hidden = true;
+      this.showDetails(false);
+      $('objects-toggle').focus();
     });
     $('search').addEventListener('input', () => this.renderDeck());
     ['upload', 'empty-upload'].forEach(id => bind(id, () => {
@@ -1389,6 +1747,17 @@ class BoardWorkspace {
       this.tool = 'hand';
       this.tools();
     });
+    bind('snap', () => {
+      this.snapEnabled = !this.snapEnabled;
+      $('snap').setAttribute('aria-pressed', String(this.snapEnabled));
+    });
+    $('arrange-actions').addEventListener('click', event => {
+      const command = event.target.closest('[data-arrange]')?.dataset.arrange;
+      if (!command) return;
+      this.arrange(command);
+      $('arrange-actions').hidePopover();
+      $('arrange').focus();
+    });
     bind('sample', () => {
       if (this.editable()) {
         this.sampling = true;
@@ -1409,6 +1778,18 @@ class BoardWorkspace {
     bind('zoom-in', () => this.zoom(1.2));
     bind('zoom-out', () => this.zoom(1 / 1.2));
     bind('fit', () => this.fit());
+    bind('map-toggle', () => {
+      $('board-map').hidden = !$('board-map').hidden;
+      $('map-toggle').setAttribute('aria-expanded', String(!$('board-map').hidden));
+      this.renderMap();
+    });
+    bind('board-map', event => this.jumpOnMap(event));
+    $('board-map').addEventListener('keydown', event => this.panFromMap(event));
+    // The viewport outline also changes when a sidebar opens or the window resizes.
+    if (typeof ResizeObserver === 'function') {
+      this.mapResize = new ResizeObserver(() => this.renderMap());
+      this.mapResize.observe($('canvas'));
+    }
     bind('keep-copy', () => this.recover('copy'));
     bind('open-latest', () => this.recover('latest'));
     bind('compare', () => this.recover('compare'));
@@ -1441,10 +1822,8 @@ class BoardWorkspace {
       const r = $('canvas').getBoundingClientRect(),
         p = C.point(e.clientX - r.left, e.clientY - r.top, this.board.view),
         key = e.dataTransfer.getData('application/x-ideadock-asset');
-      if (key) {
-        const asset = this.assets.find(a => a.key === key);
-        if (asset) this.place(asset, p);
-      } else this.upload([...e.dataTransfer.files], p);
+      if (key) this.place(key, p);
+      else this.upload([...e.dataTransfer.files], p);
     });
     document.addEventListener('paste', e => {
       // Dialog input and ordinary text editing retain their native paste path.
@@ -1458,6 +1837,14 @@ class BoardWorkspace {
       }
     });
     document.addEventListener('keydown', e => this.key(e));
+    document.addEventListener('focusout', event => {
+      const menu = event.target.closest('.action-disclosure');
+      // A missing destination can occur during a pointer click or window blur.
+      // Close on a known focus transition without redirecting that focus.
+      if (menu && !menu.lastElementChild.hidden && event.relatedTarget && !menu.contains(event.relatedTarget)) {
+        setActionMenu(menu, false);
+      }
+    });
     document.addEventListener('keyup', e => {
       if (e.code === 'Space') {
         this.space = false;
@@ -1471,7 +1858,7 @@ class BoardWorkspace {
       this.tools();
     });
     window.addEventListener('beforeunload', e => {
-      if (this.saveState?.dirty || this.uploads.some(u => u.state === 'uploading')) {
+      if (this.capturing || this.saveState?.dirty || this.uploads.some(u => u.state === 'uploading')) {
         e.preventDefault();
         e.returnValue = '';
       }

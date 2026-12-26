@@ -517,6 +517,7 @@
     }
 
     .work-panel {
+      min-width: 0;
       border: 1px solid #e2e8f0;
       border-radius: 1rem;
       background: #fff;
@@ -533,13 +534,29 @@
     .work-row:hover .work-row__title { color: #4338ca; }
     .work-row--selected .work-row__title { color: #4338ca; }
     .work-row__title { font-size: 0.96rem; font-weight: 700; }
+    /* Imported or previously stored titles can exceed the capture limit. */
+    .work-row__title,
+    .capture-result__title {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .focus-board-create-help { display: none; }
+    /* Match the Visual Boards workspace's view-only breakpoint. */
+    @media (max-width: 899px) {
+      .focus-board-create { display: none; }
+      .focus-board-create-help { display: block; }
+    }
     .quiet-label { color: #64748b; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
   </style>
 </head>
 
 <body class="font-sans text-ink">
   <main x-data="ideaDockApp()" x-cloak
-    @focus.window="searchBoards(); if (focusMode) loadItemBoards(selectedItem?.id)"
+    @focus.window="refreshBoardLists()"
+    @visibilitychange.document="if (!document.hidden) refreshBoardLists()"
     @keydown.tab="wrapDialogTab($event)"
     @beforeunload.window="if (hasUnsavedFocusEdits() || isFocusSaving) { $event.preventDefault(); $event.returnValue = true }"
     class="mx-auto max-w-[96rem] px-3 py-5 sm:px-4 lg:px-5 lg:py-6 2xl:px-8">
@@ -678,21 +695,22 @@
             <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900">Quick capture</h2>
             <form @submit.prevent="submitCapture" class="mt-4">
               <label class="sr-only" for="quick-capture">New note or task</label>
-              <textarea id="quick-capture" x-ref="focusReturn" x-model="captureText" @input="queuePreview()" rows="5" placeholder="Write a note or task. Add #project and !high when useful." class="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm leading-6 text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"></textarea>
-              <div aria-live="polite" class="text-sm text-amber-800">
-                <template x-for="warning in (preview?.warnings || [])" :key="warning">
+              <textarea id="quick-capture" x-ref="focusReturn" x-model="captureText" @input="captureEdited()" rows="5" placeholder="Write a note or task. Add #project and !high when useful." class="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm leading-6 text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"></textarea>
+              <div aria-live="polite" class="text-sm text-amber-800 [overflow-wrap:anywhere]">
+                <template x-for="(warning, index) in (captureError ? [] : (preview?.warnings || []))" :key="index">
                   <p class="mt-2" x-text="warning"></p>
                 </template>
               </div>
               <div class="mt-3 flex items-center justify-between gap-3">
                 <details class="text-xs text-slate-500"><summary class="cursor-pointer">Formatting help</summary><p class="mt-2 max-w-xs">Use <code>#project</code>, <code>!high</code>, and <code>-task</code> only when they help you find it later.</p></details>
-                <button type="submit" class="btn-primary" :disabled="isSaving"><span x-text="isSaving ? 'Saving' : 'Add item'"></span></button>
+                <button type="submit" class="btn-primary disabled:cursor-not-allowed disabled:opacity-50" :disabled="isSaving || !captureText.trim()"><span x-text="isSaving ? 'Saving' : 'Add item'"></span></button>
               </div>
             </form>
             <p x-show="captureError" role="alert" class="mt-3 text-sm text-rose-700" x-text="captureError"></p>
+            <p x-show="captureDraftWarning" role="status" class="mt-3 text-sm text-amber-800" x-text="captureDraftWarning"></p>
             <div :class="captureResult ? 'mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3' : ''">
-              <p role="status" class="break-words text-sm text-emerald-900"
-                x-text="captureResult ? `Saved “${captureResult.title}”.` : ''"></p>
+              <p role="status" class="capture-result__title text-sm text-emerald-900"
+                x-text="captureResult ? `Saved ${captureText.trim() ? 'previous item ' : ''}“${captureResult.title}”.` : ''"></p>
               <button x-show="captureResult" type="button" class="btn-secondary mt-2"
                 @click="openFocusModeForItem(captureResult.id, $event.currentTarget)">Open item</button>
             </div>
@@ -757,7 +775,7 @@
                   Quick capture supports multiple epics, entities, priority, and due dates without forcing a busy form.
                 </p>
               </div>
-              <button type="submit" class="btn-primary" :disabled="isSaving">
+              <button type="submit" class="btn-primary disabled:cursor-not-allowed disabled:opacity-50" :disabled="isSaving || !captureText.trim()">
                 <span x-text="isSaving ? 'Saving' : 'Save item'"></span>
               </button>
             </div>
@@ -779,7 +797,7 @@
 
             <label class="mt-5 block">
               <span class="micro-label">Capture line</span>
-              <input x-model="captureText" @input="queuePreview()" type="text"
+              <input x-model="captureText" @input="captureEdited()" type="text"
                 placeholder="Create engraved swing set plaque #house #family -task @harper !med"
                 class="field-shell mt-3 px-4 py-4 text-sm text-ink" />
             </label>
@@ -1238,7 +1256,8 @@
               <p id="focus-item-boards-heading" class="micro-label">Visual Boards</p>
               <p class="mt-2 text-sm text-muted">Boards belong to this item, independently of its Epics.</p>
               <a :href="boardCreateUrl(selectedItem?.id)" target="_blank" rel="noopener"
-                class="btn-secondary mt-3">Create board</a>
+                class="btn-secondary focus-board-create mt-3">Create board</a>
+              <p class="focus-board-create-help mt-2 text-sm text-muted">Use a larger screen to create a board.</p>
               <button @click="loadItemBoards(selectedItem.id)" class="btn-secondary mt-3">Refresh boards</button>
               <p x-show="itemBoardsLoading" role="status" class="mt-2 text-sm">Loading boards…</p>
               <p x-show="itemBoardsError" x-text="itemBoardsError" role="alert" class="mt-2 text-sm text-rose-700"></p>

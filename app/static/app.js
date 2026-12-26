@@ -18,10 +18,16 @@ window.ideaDockDebugReset = function ideaDockDebugReset() {
   return "IdeaDock debug log cleared.";
 };
 
+const CAPTURE_DRAFT_KEY = "ideadock:capture-draft:v1";
+// Match Item.title storage on MySQL, where SQLite would accept longer values.
+const CAPTURE_TITLE_LIMIT = 255;
+
 window.ideaDockApp = function ideaDockApp() {
   return {
     instanceId: null,
     captureText: "",
+    captureEditVersion: 0,
+    captureDraftWarning: "",
     captureLineTemplate: "Title text #epic1 #epic2 -type @entity !priority due:YYYY-MM-DD",
     captureAssistantPrompt: `Summarize this idea in one line like this:
 
@@ -61,6 +67,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
     itemBoardsLoading: false,
     itemBoardsError: "",
     itemBoardsRequest: 0,
+    boardCreatedChannel: null,
     boardQuery: "",
     boardResults: [],
     boardSearchLoading: false,
@@ -133,6 +140,7 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
     async init() {
       this.filters.epic_id = new URLSearchParams(location.search).get("project") || "";
+      this.restoreCaptureDraft();
       const debug = this.globalDebugState();
       this.instanceId = ++debug.instances;
       this.debugLog("init:start", {
@@ -155,9 +163,23 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
         currentInstanceId: this.instanceId,
       });
 
+      if (window.BroadcastChannel) {
+        try {
+          // The board tab uses noopener. A same-origin message refreshes the list
+          // even if the dashboard has not received a window focus event.
+          this.boardCreatedChannel = new window.BroadcastChannel("ideadock:board-created");
+          this.boardCreatedChannel.onmessage = (event) => this.refreshBoardLists(event.data);
+        } catch {
+          // Window focus and visibility events also refresh the lists.
+        }
+      }
       await Promise.all([this.loadLookups(), this.loadSummary(), this.loadProjectOverview(), this.loadItems(), this.searchBoards()]);
       const itemId = new URLSearchParams(location.search).get("item");
       if (itemId) await this.openFocusModeForItem(itemId);
+    },
+
+    destroy() {
+      this.boardCreatedChannel?.close();
     },
 
     async fetchJson(url, options = {}) {
@@ -248,10 +270,20 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       return this.loadItems();
     },
 
-    async loadItemBoards(itemId) {
-      // A previous editor's response must not replace the current item's boards.
+    async refreshBoardLists(createdForItem = null) {
+      const catalog = this.searchBoards();
+      const itemId = this.focusDraft?.id;
+      if (this.focusMode && itemId && (createdForItem === null || String(itemId) === String(createdForItem))) {
+        await this.loadItemBoards(itemId, true);
+      }
+      await catalog;
+    },
+
+    async loadItemBoards(itemId, keepExisting = false) {
+      // Both tab activation and creation can start a refresh. Only the newest
+      // request can update the list, and a same-item refresh keeps its current links.
       const request = ++this.itemBoardsRequest;
-      this.itemBoards = [];
+      if (!keepExisting) this.itemBoards = [];
       this.itemBoardsError = "";
       this.itemBoardsLoading = Boolean(itemId);
       if (!itemId) return;
@@ -397,6 +429,36 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       }
     },
 
+    restoreCaptureDraft() {
+      try {
+        this.captureText = window.sessionStorage?.getItem(CAPTURE_DRAFT_KEY) ?? "";
+      } catch {
+        // Storage can be blocked by browser settings. Capture still works in memory.
+      }
+      this.queuePreview();
+    },
+
+    storeCaptureDraft() {
+      try {
+        // Session storage recovers input after reload without sharing it across tabs.
+        if (this.captureText) window.sessionStorage.setItem(CAPTURE_DRAFT_KEY, this.captureText);
+        else window.sessionStorage.removeItem(CAPTURE_DRAFT_KEY);
+        this.captureDraftWarning = "";
+      } catch {
+        this.captureDraftWarning = this.captureText
+          ? "This draft could not be stored in your browser. Keep this tab open until you save it."
+          : "Your browser could not remove the stored draft.";
+      }
+    },
+
+    captureEdited() {
+      this.captureEditVersion++;
+      this.captureResult = null;
+      this.captureError = "";
+      this.storeCaptureDraft();
+      this.queuePreview();
+    },
+
     queuePreview() {
       window.clearTimeout(this.previewTimer);
       const request = ++this.previewRequest;
@@ -409,16 +471,20 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
       }, 160);
     },
 
+    fetchCapturePreview(text) {
+      return this.fetchJson("/api/parser/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_input: text }),
+      });
+    },
+
     async loadPreview(text, request) {
       try {
-        const preview = await this.fetchJson("/api/parser/preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ raw_input: text }),
-        });
+        const preview = await this.fetchCapturePreview(text);
         if (request === this.previewRequest && text === this.captureText) this.preview = preview;
-      } catch (error) {
-        if (request === this.previewRequest && text === this.captureText) this.showFlash(error.message, "error");
+      } catch {
+        // Preview is optional while typing. Submission reports any connection failure.
       }
     },
 
@@ -430,21 +496,48 @@ Call bank about payoff #money #house -task @chase !high due:2026-04-20`,
 
       this.isSaving = true;
       this.captureError = "";
+      const editVersion = this.captureEditVersion;
       try {
+        // The debounced preview may not have arrived. The server recognizes due
+        // tokens and strips metadata before we check the database's title length.
+        if (text.length > CAPTURE_TITLE_LIMIT || /(?:^|[\s\u001c-\u001f\u0085])due:/i.test(text)) {
+          const preview = await this.fetchCapturePreview(text);
+          // MySQL counts characters, so an emoji must count once.
+          const validationError = preview.invalid_due_date
+            ? "Enter a valid date using due:YYYY-MM-DD, or remove the due: token."
+            : [...preview.title].length > CAPTURE_TITLE_LIMIT
+              ? `Shorten the title to ${CAPTURE_TITLE_LIMIT} characters or fewer.`
+              : "";
+          if (validationError) {
+            // A validation result belongs only to the version that was submitted.
+            if (this.captureEditVersion === editVersion && this.captureText === text) {
+              this.preview = preview;
+              this.captureError = validationError;
+            }
+            return;
+          }
+        }
         const item = await this.fetchJson("/api/items", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ raw_input: text }),
         });
         this.captureResult = { id: item.id, title: item.title };
-        // Preserve text typed for the next item while the save was in flight.
-        if (this.captureText === text) {
+        // Preserve newer typing, even if the user has reentered the same text.
+        if (this.captureEditVersion === editVersion && this.captureText === text) {
           this.captureText = "";
+          this.storeCaptureDraft();
           this.queuePreview();
         }
         await Promise.all([this.loadLookups(), this.loadSummary(), this.loadProjectOverview(), this.loadItems(item.id)]);
       } catch (error) {
-        this.captureError = error.message;
+        if (this.captureEditVersion !== editVersion || this.captureText !== text) {
+          this.captureError = "Could not save the previous item. Your current draft is still here.";
+        } else {
+          this.captureError = error.name === "TypeError"
+            ? "Could not save. Your draft is still here. Try Add item again when the connection returns."
+            : error.message;
+        }
       } finally {
         this.isSaving = false;
       }

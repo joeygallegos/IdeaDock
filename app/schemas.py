@@ -125,6 +125,7 @@ class ParserPreviewOut(BaseModel):
     due_date: date | None
     entity_names: list[str]
     warnings: list[str]
+    invalid_due_date: bool
 
 
 class ReviewSummaryOut(BaseModel):

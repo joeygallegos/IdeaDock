@@ -9,11 +9,12 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from app.api.routes import parser_preview
 from app.config import settings
 from app.db import Base
 from app.models import ItemStatus, ItemType, Priority
 from app.parser import parse_quick_entry
-from app.schemas import ItemCreate, ItemUpdate
+from app.schemas import ItemCreate, ItemUpdate, ParserPreviewRequest
 from app.services import items
 
 
@@ -55,6 +56,16 @@ class ExistingWorkflowTests(unittest.TestCase):
         item = items.create_item(self.session, ItemCreate(raw_input=parsed.raw_input))
         self.assertEqual(item.title, "New idea due:nope")
         self.assertEqual(item.item_type, ItemType.idea)
+
+    def test_capture_preview_flags_an_invalid_due_token_even_with_a_valid_date(self):
+        invalid = parser_preview(ParserPreviewRequest(raw_input="Draft due:2026-02-30 due:2027-01-15"))
+        self.assertTrue(invalid.invalid_due_date)
+        self.assertEqual(invalid.due_date, date(2027, 1, 15))
+        self.assertIn("Invalid due date token: due:2026-02-30", invalid.warnings)
+
+        valid = parser_preview(ParserPreviewRequest(raw_input="Draft due:20270115"))
+        self.assertFalse(valid.invalid_due_date)
+        self.assertEqual(valid.due_date, date(2027, 1, 15))
 
     def test_completed_items_are_queryable_and_reopenable(self):
         item = items.create_item(self.session, ItemCreate(title="Finished", epic_names=["Home"]))

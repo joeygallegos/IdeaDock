@@ -43,6 +43,69 @@
       ).map(o => o.id)
     ])];
   }
+  const anchors = (start, end) => [start, (start + end) / 2, end];
+  function arrange(objects, command) {
+    const [axis, kind] = command.split('-');
+    if (!['x', 'y'].includes(axis) || objects.length < 2) return objects;
+    const size = axis === 'x' ? 'width' : 'height';
+    const end = axis === 'x' ? 'right' : 'bottom';
+    const box = bounds(objects);
+    if (kind === 'space') {
+      if (objects.length < 3) return objects;
+      const ordered = [...objects].sort((a, b) => a[axis] - b[axis]);
+      const last = ordered.at(-1);
+      // Keep the outer objects fixed and distribute the free space between them.
+      const span = last[axis] + last[size] - ordered[0][axis];
+      const gap = (span - ordered.reduce((total, o) => total + o[size], 0)) / (ordered.length - 1);
+      let next = ordered[0][axis];
+      const positions = new Map(ordered.map(o => {
+        const position = next;
+        next += o[size] + gap;
+        return [o.id, position];
+      }));
+      return objects.map(o => o === last ? o : { ...o, [axis]: positions.get(o.id) });
+    }
+    const anchor = ['start', 'center', 'end'].indexOf(kind);
+    if (anchor < 0) return objects;
+    const target = anchors(box[axis], box[end])[anchor];
+    return objects.map(o => ({ ...o, [axis]: target - o[size] * anchor / 2 }));
+  }
+  function snapMove(moving, stationary, dx, dy, tolerance) {
+    const movingBox = bounds(moving);
+    if (!movingBox) return { dx, dy, x: null, y: null };
+    function snap(axis, end, delta, size) {
+      let offset = 0, guide = null, nearest = tolerance;
+      // Snap the selection's entire bounding rectangle, preserving its layout.
+      for (const movingAnchor of anchors(movingBox[axis], movingBox[end])) {
+        for (const object of stationary) {
+          for (const target of anchors(object[axis], object[axis] + object[size])) {
+            const distance = target - (movingAnchor + delta);
+            if (Math.abs(distance) <= nearest && (guide === null || Math.abs(distance) < nearest)) {
+              nearest = Math.abs(distance);
+              offset = distance;
+              guide = target;
+            }
+          }
+        }
+      }
+      return { delta: delta + offset, guide };
+    }
+    const x = snap('x', 'right', dx, 'width');
+    const y = snap('y', 'bottom', dy, 'height');
+    return { dx: x.delta, dy: y.delta, x: x.guide, y: y.guide };
+  }
+  function mapView(objects, width, height) {
+    const box = bounds(objects);
+    if (!box) return null;
+    const spanX = box.right - box.x, spanY = box.bottom - box.y;
+    const zoom = Math.min((width - 16) / Math.max(1, spanX), (height - 16) / Math.max(1, spanY));
+    if (!(zoom > 0)) return null;
+    return {
+      x: (width - spanX * zoom) / 2 - box.x * zoom,
+      y: (height - spanY * zoom) / 2 - box.y * zoom,
+      zoom
+    };
+  }
   const hex = value => /^#[\da-f]{6}$/i.test(value) ? value.toUpperCase() : null;
   const typing = element => !!element?.closest('input, textarea, select, [contenteditable="true"]');
   class History {
@@ -86,7 +149,7 @@
     }
   }
   const api = {
-    clone, point, bounds, fit, zoomAt, resize, marquee, hex, typing, History, SaveState
+    clone, point, bounds, fit, zoomAt, resize, marquee, arrange, snapMove, mapView, hex, typing, History, SaveState
   };
   if (typeof module !== 'undefined') module.exports = api;
   else root.BoardCore = api;
