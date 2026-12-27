@@ -246,7 +246,7 @@ class BoardWorkspace {
     $('board-search-status').textContent = 'Loading boards…';
     $('board-search-retry').hidden = true;
     try {
-      const catalog = await this.api(`/api/boards?q=${encodeURIComponent($('board-search').value || '')}`);
+      const catalog = await this.api(`/api/boards?exclude_archived=true&q=${encodeURIComponent($('board-search').value || '')}`);
       if (version !== this.catalogVersion) return;
       this.catalog = catalog;
       $('board-results').replaceChildren(el('option', 'Choose a visual board'));
@@ -267,18 +267,50 @@ class BoardWorkspace {
     }
   }
 
+  async loadBoardIndex() {
+    const results = $('board-index-results');
+    const status = $('board-index-status');
+    const retry = $('board-index-retry');
+    $('board-index').hidden = false;
+    results.replaceChildren();
+    status.textContent = 'Loading boards…';
+    retry.hidden = true;
+    try {
+      const boards = await this.api('/api/boards?exclude_archived=true');
+      for (const board of boards) {
+        const row = el('li');
+        const link = el('a', board.name);
+        // Use normal navigation so Back returns to the full list.
+        link.href = `?item=${encodeURIComponent(board.item_id)}&board=${encodeURIComponent(board.id)}`;
+        link.append(el('span', board.item_title));
+        row.append(link);
+        results.append(row);
+      }
+      status.textContent = boards.length ? '' : 'No visual boards on unarchived items.';
+    } catch {
+      status.textContent = 'Could not load boards.';
+      retry.hidden = false;
+    }
+  }
+
   async start() {
-    await this.loadCatalog();
+    const catalog = this.loadCatalog();
     const params = new URLSearchParams(location.search);
     // Legacy Epic links cannot safely be interpreted as item IDs.
     if (params.has('project')) {
+      await catalog;
       this.notice('This board link uses the old Epic ownership. Open the board by name above.');
       return;
     }
     this.itemId = params.get('item') || '';
+    if (!this.itemId) {
+      await Promise.all([catalog, this.loadBoardIndex()]);
+      return;
+    }
+    await catalog;
     try {
       // Keep the board URL intact if fetching the saved version fails on reload.
-      if (this.itemId && params.get('board') && params.get('create') !== '1') {
+      if (params.get('board') && params.get('create') !== '1') {
         await this.open(params.get('board'));
         return;
       }
@@ -307,11 +339,9 @@ class BoardWorkspace {
     this.renderList();
     $('new-board').disabled = !this.itemId || this.readOnly;
     $('item-back').href = this.itemId ? `/?item=${encodeURIComponent(this.itemId)}` : '/';
-    if (!this.itemId) {
-      this.status('');
-      this.notice(this.readOnly ? 'Choose a visual board above.' : 'Choose a visual board above, or open an item’s Focused Editor in IdeaDock to create one.');
-      return;
-    }
+    // Search can open an item workspace from the global index in this tab.
+    $('board-index').hidden = true;
+    $('item-list-heading').hidden = false;
     this.status('Loading…');
     try {
       const [boards, assets, owner] = await Promise.all([this.api(`${path}/boards`), this.api(`${path}/board-assets`), this.api(path)]);
@@ -1673,6 +1703,7 @@ class BoardWorkspace {
     $('draft-dialog').addEventListener('cancel', event => event.preventDefault());
     $('board-search').addEventListener('input', () => this.loadCatalog());
     bind('board-search-retry', () => this.loadCatalog());
+    bind('board-index-retry', () => this.loadBoardIndex());
     $('board-results').addEventListener('change', async () => {
       const board = this.catalog.find(board => String(board.id) === $('board-results').value);
       if (!board) return;

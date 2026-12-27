@@ -101,6 +101,27 @@ class BoardIntegrationTests(unittest.TestCase):
     def image(self, key=None):
         return dict(id="image-1", type="image", asset_key=key or f"item:{self.asset.id}", x=10, y=20, width=100, height=50)
 
+    def test_board_catalog_can_exclude_archived_owners(self):
+        active = items.create_item(self.session, ItemCreate(title="Active owner"))
+        archived = items.create_item(self.session, ItemCreate(title="Archived owner"))
+        first = boards.create_board(self.session, active.id, BoardCreate(name="Palette A"))
+        second = boards.create_board(self.session, self.owner_id, BoardCreate(name="Palette B"))
+        hidden = boards.create_board(self.session, archived.id, BoardCreate(name="Palette C"))
+        items.update_item(self.session, archived.id, ItemUpdate(is_archived=True))
+
+        # The same archive rule applies with and without a name search.
+        for query in ("", "&q=palette"):
+            status, results = self.request("GET", "/api/boards?exclude_archived=true" + query)
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                [(row["id"], row["item_id"], row["item_title"]) for row in results],
+                [(first["id"], active.id, active.title), (second["id"], self.owner_id, self.item.title)],
+            )
+        _, results = self.request("GET", "/api/boards?q=palette")
+        self.assertEqual([row["id"] for row in results], [first["id"], second["id"], hidden["id"]])
+        _, results = self.request("GET", f"/api/items/{active.id}/boards")
+        self.assertEqual([row["id"] for row in results], [first["id"]])
+
     def test_deck_includes_completed_owner_and_isolates_items(self):
         direct = boards.upload_board_asset(self.session, self.owner_id, "direct.png", PNG)
         deck = boards.item_assets(self.session, self.owner_id)

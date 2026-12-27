@@ -824,12 +824,45 @@ function entryWorkspace(search) {
 test('unscoped or invalid board links never select the first project or create a board', async () => {
   for (const search of ['', '?project=999&create=1']) {
     const { app } = entryWorkspace(search);
-    app.api = async () => [{ id: 2, name: 'Project' }];
-    app.loadItemBoards = async () => false;
+    app.loadBoardIndex = async () => assert.equal(search, '');
+    app.loadItemBoards = async () => assert.fail('Unexpected item list');
     app.create = async () => assert.fail('Unexpected board creation');
     await app.start();
     assert.equal(app.itemId, '');
   }
+});
+
+test('the main board index lists owners and links each board to its workspace', async () => {
+  const { app, node, context } = entryWorkspace('');
+  const results = node('board-index-results');
+  results.replaceChildren = () => { results.children = []; };
+  results.append = child => results.children.push(child);
+  context.document.createElement = () => ({ children: [], append(child) { this.children.push(child); } });
+  app.api = async url => {
+    assert.equal(url, '/api/boards?exclude_archived=true');
+    return [
+      { id: 3, name: 'Plan', item_id: 1, item_title: 'Kitchen' },
+      { id: 5, name: 'Plan', item_id: 4, item_title: 'Garden' },
+    ];
+  };
+  await app.start();
+  assert.equal(node('board-index').hidden, false);
+  assert.equal(node('item-list-heading').hidden, true);
+  assert.deepEqual(results.children.map(row => {
+    const [link] = row.children;
+    return [link.textContent, link.children[0].textContent, link.href];
+  }), [['Plan', 'Kitchen', '?item=1&board=3'], ['Plan', 'Garden', '?item=4&board=5']]);
+
+  app.api = async () => { throw new Error('Offline'); };
+  await app.loadBoardIndex();
+  assert.equal(results.children.length, 0);
+  assert.equal(node('board-index-status').textContent, 'Could not load boards.');
+  assert.equal(node('board-index-retry').hidden, false);
+
+  app.api = async () => [];
+  await app.loadBoardIndex();
+  assert.equal(node('board-index-status').textContent, 'No visual boards on unarchived items.');
+  assert.equal(node('board-index-retry').hidden, true);
 });
 
 test('item entry only requests creation for explicit create intent after successful load', async () => {
@@ -837,6 +870,7 @@ test('item entry only requests creation for explicit create intent after success
     const { app } = entryWorkspace(query);
     app.api = async () => [{ id: 2, name: 'Project' }];
     app.loadItemBoards = async () => loaded;
+    app.loadBoardIndex = async () => assert.fail('Unexpected global index');
     let created = 0;
     app.create = async () => { created++; };
     await app.start();
@@ -991,7 +1025,7 @@ test('workspace search labels duplicate boards with their owners and ignores sta
   app.api = url => new Promise(resolve => pending.push({ url, resolve }));
   node('board-search').value = 'Old'; const first = app.loadCatalog();
   node('board-search').value = 'Plan'; const second = app.loadCatalog();
-  assert.equal(pending[1].url, '/api/boards?q=Plan');
+  assert.equal(pending[1].url, '/api/boards?exclude_archived=true&q=Plan');
   pending[1].resolve([{ id: 2, name: 'Plan', item_id: 3, item_title: 'Kitchen' }, { id: 4, name: 'Plan', item_id: 5, item_title: 'Garden' }]);
   await second; pending[0].resolve([]); await first;
   assert.equal(app.catalog.length, 2);

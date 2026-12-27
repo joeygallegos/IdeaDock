@@ -123,10 +123,13 @@ def list_boards(session: Session, item_id: int) -> list[dict]:
     return [board_dict(session, board) for board in rows]
 
 
-def search_boards(session: Session, q: str = "") -> list[dict]:
+def search_boards(session: Session, q: str = "", *, exclude_archived: bool = False) -> list[dict]:
     query = select(VisualBoard.id, VisualBoard.name, VisualBoard.item_id, Item.title).join(
         Item, Item.id == VisualBoard.item_id
     )
+    if exclude_archived:
+        # Archive state belongs to the owner. Completed items can still own visible boards.
+        query = query.where(Item.is_archived.is_(False))
     if q.strip():
         # Escape SQL wildcard characters: a name search treats % and _ literally.
         query = query.where(func.lower(VisualBoard.name).contains(q.strip().lower(), autoescape=True))

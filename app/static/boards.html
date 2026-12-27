@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Visual boards · IdeaDock</title>
-    <link rel="stylesheet" href="/static/boards.css">
+    <link rel="stylesheet" href="/static/boards.css?v=3">
     <script defer src="/static/board-core.js"></script>
     <script defer src="/static/board-export.js"></script>
-    <script defer src="/static/boards.js"></script>
+    <script defer src="/static/boards.js?v=3"></script>
   </head>
   <body>
     <header>
@@ -47,7 +47,13 @@
     <p id="message" role="status" hidden></p>
     <p id="draft-warning" role="status" hidden></p>
     <main id="list">
-      <div class="list-heading">
+      <section id="board-index" aria-labelledby="board-index-title" hidden>
+        <h2 id="board-index-title">All boards</h2>
+        <p id="board-index-status" role="status"></p>
+        <button id="board-index-retry" type="button" hidden>Retry loading boards</button>
+        <ul id="board-index-results" class="board-index-results"></ul>
+      </section>
+      <div id="item-list-heading" class="list-heading" hidden>
         <p class="edit">Create a named board for this item, then upload images inside it.</p>
         <button id="new-board" class="primary edit" disabled>Create board</button>
       </div>

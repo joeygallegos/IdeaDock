@@ -67,8 +67,8 @@ def delete_asset(item_id: int, asset_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/boards")
-def search_boards(q: str = "", db: Session = Depends(get_db)):
-    return run(lambda: service.search_boards(db, q))
+def search_boards(q: str = "", exclude_archived: bool = False, db: Session = Depends(get_db)):
+    return run(lambda: service.search_boards(db, q, exclude_archived=exclude_archived))
 
 
 @router.api_route("/projects/{project_id}/{legacy_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

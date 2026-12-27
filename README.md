@@ -185,6 +185,8 @@ Plan backyard party #house #family -idea
 
 Visual Boards belong directly to the item opened in the Focused Editor (`Item.id`), independently of its Epics. Open an item, use **Create board** in its Visual Boards section, and name the board before uploading, dropping, or pasting images. Items without Epics can own boards. Changing an item's Epics does not move its boards, and cancelling the name dialog creates nothing.
 
+The [main Boards page](/static/boards.html) lists every board owned by an unarchived item, including boards on completed items and empty boards. Each entry shows the board name and its owning item. The Boards page search also excludes archived owners. Opening Boards from a specific item shows that item’s boards.
+
 The home screen and Visual Boards workspace offer board-name search and selection. In the workspace, choose **Search across items** in the header or **This item’s boards** to return to the owner’s board list. Escape or a click outside closes search. Owner item titles distinguish boards with the same name. Selecting a search result opens that board and closes search after successful navigation. The Focused Editor lists its item's boards and opens creation in a new tab, then refreshes its list when creation succeeds. Board creation and full canvas editing require a viewport at least 900 CSS pixels wide. Without an owner context, open an item's Focused Editor to create a board.
 
 The image deck combines the owner item's attachments with its direct board uploads, including for completed or archived owners. Images from other items sharing an Epic are not included. Choose **Add image** on the canvas toolbar to open the deck, then choose **Add** beneath an image or drag it onto the canvas. Uploading into the deck adds a reusable source image; dropping or pasting an image onto a board also places it there. Multiple boards owned by the same item share sources without duplicating files.
@@ -224,7 +226,7 @@ Board operations use `/api/items/{item_id}`:
 - `GET/POST /board-assets` lists the item's image deck or uploads a direct board image.
 - `DELETE /board-assets/{asset_id}` deletes an unused direct board image.
 
-`GET /api/boards?q=...` searches board names case-insensitively and returns summaries containing `id`, `name`, `item_id`, and `item_title`; an empty query lists all boards. Old `/api/projects/{project_id}/...` board endpoints return HTTP 410. Old `?project=` workspace links must be replaced with `?item={item_id}&board={board_id}` links; Epic IDs are never interpreted as Item IDs.
+`GET /api/boards?q=...` searches board names case-insensitively and returns summaries containing `id`, `name`, `item_id`, and `item_title`. An empty query lists all boards. Set `exclude_archived=true` to omit boards whose owning items are archived. Old `/api/projects/{project_id}/...` board endpoints return HTTP 410. Old `?project=` workspace links must be replaced with `?item={item_id}&board={board_id}` links; Epic IDs are never interpreted as Item IDs.
 
 Boards store image references, text, swatches, geometry, back-to-front object order, and the last canvas view. View changes do not change object geometry. API clients must retain local work on HTTP 409 and obtain user confirmation before replacing a newer version. Source-deletion conflicts also return HTTP 409 with affected board names.
 
