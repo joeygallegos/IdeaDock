@@ -556,7 +556,6 @@ class BoardWorkspace {
   }
 
   mode() {
-    const viewOnlyNotice = 'Use Quick capture on an open board to add a photo or note.';
     document.body.classList.toggle('view-only', this.readOnly);
     $('view-only').hidden = !this.readOnly;
     $('quick-capture').hidden = !this.readOnly;
@@ -575,7 +574,6 @@ class BoardWorkspace {
       this.showSnapGuides();
       $('deck').hidden = true;
       $('editor').close();
-      this.notice(viewOnlyNotice);
       if (this.board) this.fit(false);
     } else if (this.board && this.editView) {
       if ($('capture-dialog').open && !this.capturing) $('capture-dialog').close();
@@ -584,7 +582,6 @@ class BoardWorkspace {
       this.view();
       if (this.saveState?.dirty) this.schedule();
     }
-    if (!this.readOnly && $('message').textContent === viewOnlyNotice) this.notice('');
     $('deck-toggle').setAttribute('aria-expanded', String(!$('deck').hidden));
     $('canvas').setAttribute('aria-label', this.readOnly
       ? 'Canvas. View only. Drag to pan; use zoom controls to inspect.'

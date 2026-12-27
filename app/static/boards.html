@@ -10,25 +10,27 @@
     <script defer src="/static/boards.js?v=3"></script>
   </head>
   <body>
-    <header>
-      <a id="item-back" href="/">‹ IdeaDock</a>
+    <header class="board-header">
+      <a id="item-back" href="/" aria-label="Back to IdeaDock">
+        <span aria-hidden="true">←</span><span class="header-label">IdeaDock</span>
+      </a>
       <div class="board-heading">
         <h1>Visual boards</h1>
         <span id="board-owner"></span>
       </div>
-      <div class="header-actions">
+      <div class="header-state">
         <span id="view-only" hidden>Browse + capture</span>
         <span id="status" role="status" aria-live="polite"></span>
         <button id="retry" hidden>Retry save</button>
         <button id="recovery" hidden>Review options</button>
-        <button id="board-search-toggle" type="button" popovertarget="board-finder">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <circle cx="10.5" cy="10.5" r="6.5"></circle>
-            <path d="m16 16 4.5 4.5"></path>
-          </svg>
-          Search across items
-        </button>
       </div>
+      <button id="board-search-toggle" type="button" popovertarget="board-finder" aria-label="Search boards across items">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5"></circle>
+          <path d="m16 16 4.5 4.5"></path>
+        </svg>
+        <span class="header-label">Search boards</span>
+      </button>
       <section id="board-finder" popover aria-labelledby="board-finder-title">
         <div class="finder-heading">
           <h2 id="board-finder-title">Search boards across items</h2>
@@ -61,15 +63,21 @@
     </main>
     <main id="workspace" hidden>
       <nav class="workspace-bar" aria-label="Board controls">
-        <button id="back">This item’s boards</button>
-        <select id="switcher" aria-label="Switch board"></select>
-        <button id="workspace-new" class="edit">New board</button>
-        <button id="undo" class="edit" data-tip="Undo (Ctrl+Z)">Undo</button>
-        <button id="redo" class="edit" data-tip="Redo (Ctrl+Shift+Z)">Redo</button>
-        <button id="deck-toggle" aria-expanded="true">Images</button>
-        <button id="objects-toggle" aria-controls="details" aria-expanded="false">Find objects</button>
-        <button id="quick-capture" class="primary" type="button" hidden>Quick capture</button>
-        <button id="export" type="button" popovertarget="export-actions">Export</button>
+        <div class="board-switching">
+          <button id="back">This item’s boards</button>
+          <select id="switcher" aria-label="Switch board"></select>
+          <button id="workspace-new" class="edit">New board</button>
+        </div>
+        <div class="board-history edit">
+          <button id="undo" class="edit" data-tip="Undo (Ctrl+Z)">Undo</button>
+          <button id="redo" class="edit" data-tip="Redo (Ctrl+Shift+Z)">Redo</button>
+        </div>
+        <div class="board-utilities">
+          <button id="deck-toggle" aria-expanded="true">Images</button>
+          <button id="objects-toggle" aria-controls="details" aria-expanded="false">Find objects</button>
+          <button id="quick-capture" class="primary" type="button" hidden>Quick capture</button>
+          <button id="export" type="button" popovertarget="export-actions">Export</button>
+        </div>
         <div id="export-actions" class="board-actions" popover aria-label="Board export formats">
           <button id="export-png" type="button">Download PNG</button>
           <button id="export-pdf" type="button">Download PDF</button>

@@ -415,6 +415,7 @@ test('responsive mode keeps deck disclosure and canvas instructions accurate', (
   app.fit = () => {};
   app.view = () => {};
   app.tools = () => {};
+  app.notice('');
   node('deck').hidden = false;
   app.readOnly = true;
   app.mode();
@@ -422,6 +423,7 @@ test('responsive mode keeps deck disclosure and canvas instructions accurate', (
   assert.equal(node('deck-toggle').attributes['aria-expanded'], 'false');
   assert.match(node('canvas').attributes['aria-label'], /View only/);
   assert.doesNotMatch(node('canvas').attributes['aria-label'], /move selected/);
+  assert.equal(node('message').hidden, true);
 
   app.readOnly = false;
   app.mode();
@@ -432,6 +434,8 @@ test('responsive mode keeps deck disclosure and canvas instructions accurate', (
   node('deck').hidden = false;
   app.mode();
   assert.equal(node('deck-toggle').attributes['aria-expanded'], 'true');
+  app.readOnly = true;
+  app.mode();
   assert.equal(node('message').textContent, 'Upload failed. Please retry.');
   assert.equal(node('message').hidden, false);
 });
